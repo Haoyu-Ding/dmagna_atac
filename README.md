@@ -37,7 +37,7 @@ flowchart TD
 | Alignment | Aligns paired reads with BWA-MEM2 and produces sorted, indexed BAM files. |
 | BAM processing | Removes duplicates, mitochondrial reads, unmapped or multi-mapped reads, pairs with more than four edit-distance mismatches per read, soft-clipped reads, fragments longer than 2 kb, interchromosomal pairs, and pairs outside FR orientation. Pair-level filters retain or discard both mates together. Blacklist filtering is not enabled. Produces indexed filtered BAMs, `flagstat` summaries, and a filter-count table. |
 | Coverage and deepTools | Creates CPM-normalized bigWigs from filtered BAMs. `computeMatrix`, `plotProfile`, and `plotHeatmap` summarize signal around gene TSSs and across gene bodies. `plotFingerprint` uses the indexed filtered BAMs. The deepTools stage completes before peak calling. |
-| Peak calling | Runs MACS3 independently for each sample in `BAMPE` mode using the supplied effective genome size. |
+| Peak calling | Supports narrow, broad, or both MACS3 modes, plus weak, strong, or both significance levels. p-value and q-value calls are separate. |
 | Reporting | Aggregates QC reports with MultiQC and records software versions, validated inputs, filter metrics, and Nextflow execution reports. |
 
 These are the stages implemented in the repository. Run completion and data quality are assessed from the corresponding VSC execution and QC reports.
@@ -79,11 +79,19 @@ Results are written under `--outdir` (default: `results/`):
 | `filtered_bam/` | Final filtered BAM files, indexes, `flagstat` summaries, and pair-filter metrics. |
 | `bigwig/` | CPM-normalized bigWig coverage tracks, with a default 10 bp bin size. |
 | `deeptools/` | TSS and gene-body matrices, profiles, heatmaps, fingerprint plots, count tables, and the derived gene BED file. |
-| `peaks/` | Per-sample MACS3 `narrowPeak`, summit BED, and peak-report files. |
+| `peaks/` | Per-sample MACS3 outputs organized by morphology (`narrow`/`broad`), strength (`weak`/`strong`/`both`), and significance metric (`p`/`q`). |
 | `qc/` | Published raw FastQC output, Cutadapt JSON reports, and the combined MultiQC report incorporating raw and trimmed-read QC. |
 | `pipeline_info/` | Validated sample sheet, input-file manifest, validation report, software versions, and Nextflow execution report, timeline, trace, and DAG. |
 
 The filtered BAMs, signal tracks, deepTools plots, and per-sample peak files provide the starting point for downstream analyses.
+
+### Peak-calling settings
+
+Use `--peak_mode narrow`, `--peak_mode broad`, or `--peak_mode both` to choose the MACS3 peak morphology. Use `--peak_strength weak`, `--peak_strength strong`, or `--peak_strength both` to choose significance levels. Defaults are `narrow` and `both`. Results are published under `peaks/<sample>.<mode>.<strength>.<metric>.peak_results/`.
+
+The default weak/strong cutoffs are p-value `1e-4`/`1e-5` and q-value `0.10`/`0.05`. Narrow weak and strong results are produced by separate MACS3 calls. Broad calls use MACS3's strong cutoff and weak `--broad-cutoff`; MACS3 directly produces broad regions and the nested strong signal structure. p-value and q-value always use separate calls. Strong cutoffs must be lower than weak cutoffs. Minimum fold-enrichment filtering is disabled; MACS3's reported fold-enrichment values remain in its output.
+
+For broad mode, the weak output is `broadPeak` and the strong output is `gappedPeak`, which contains the broad region and its nested strong blocks. Selecting `both` publishes both forms from the same MACS3 call.
 
 ### Gene annotation for deepTools
 

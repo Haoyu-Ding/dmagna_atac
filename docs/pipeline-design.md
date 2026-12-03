@@ -26,6 +26,8 @@ The first version will process an arbitrary number of paired-end ATAC-seq sample
 - CPM-normalized bigWig coverage.
 - deepTools TSS and gene-body profiles/heatmaps and BAM-based fingerprint QC.
 - Per-sample peak calling in paired-end mode.
+- Selectable narrow, broad, or combined peak modes with separate p-value and q-value result sets.
+- Selectable weak/strong peak outputs; minimum fold-enrichment filtering is disabled by default.
 - Per-sample and run-level QC summaries.
 - Nextflow execution reports and a record of the validated input.
 
@@ -197,7 +199,13 @@ flowchart LR
     N --> O["Run-level summary"]
 ```
 
-The deepTools stage uses all samples' bigWigs for the same annotation-derived gene intervals. `plotFingerprint` uses all filtered, indexed BAMs. Peak calling starts after this QC stage completes. A merged set of called peaks is not an input to these plots; that set can only be constructed after peak calling and is outside this stage. The first version will call peaks independently for each `sample_id`.
+The deepTools stage uses all samples' bigWigs for the same annotation-derived gene intervals. `plotFingerprint` uses all filtered, indexed BAMs. Peak calling starts after this QC stage completes. A merged set of called peaks is not an input to these plots; that set can only be constructed after peak calling and is outside this stage. Peak calls remain independent per `sample_id`.
+
+### 9.3 Peak-calling modes and score thresholds
+
+The `--peak_mode` parameter accepts `narrow`, `broad`, or `both` (default: `narrow`). The `--peak_strength` parameter accepts `weak`, `strong`, or `both` (default: `both`). p-value and q-value calls are always separate. The defaults are p-value weak/strong `1e-4`/`1e-5` and q-value weak/strong `0.10`/`0.05`; strong cutoffs must be more stringent (numerically lower) than weak cutoffs.
+
+In narrow mode, weak and strong peaks are produced by separate MACS3 calls at the corresponding cutoff. In broad mode, each MACS3 call uses the strong cutoff (`-p` or `-q`) together with the weak `--broad-cutoff`; MACS3 produces `broadPeak` for broad regions and `gappedPeak` for the broad regions with nested strong blocks. The strength selector controls which of these outputs are retained. No minimum fold-enrichment cutoff is applied; reported fold-enrichment values remain in the MACS3 files.
 
 ### 9.1 Alignment filtering contract
 
@@ -243,9 +251,14 @@ results/
 │   ├── gene_body_heatmap.pdf
 │   └── fingerprint.pdf
 ├── peaks/
-│   ├── <sample_id>.narrowPeak
-│   ├── <sample_id>.summits.bed
-│   └── <sample_id>.peak_report.txt
+│   ├── <sample_id>.narrow.weak.p.peak_results/
+│   │   ├── weak.narrowPeak
+│   │   └── weak.summits.bed
+│   ├── <sample_id>.narrow.strong.q.peak_results/
+│   ├── <sample_id>.broad.both.p.peak_results/
+│   │   ├── weak.broadPeak
+│   │   └── strong.gappedPeak
+│   └── <sample_id>.broad.both.q.peak_results/
 └── pipeline_info/
     ├── samplesheet.used.csv
     ├── input_files.tsv
@@ -287,7 +300,7 @@ Version 1 is considered functional when it can:
 - require a gene annotation matching the selected reference;
 - reject missing, unmatched, or ambiguous input files before analysis;
 - process each valid sample without hard-coded sample names;
-- produce one final filtered BAM and one peak result per sample;
+- produce one final filtered BAM and peak outputs for each selected morphology and p/q setting;
 - retain or discard read pairs together under the filtering rules;
 - produce CPM bigWigs and annotation-based deepTools plots before peak calling;
 - produce a run-level QC summary;

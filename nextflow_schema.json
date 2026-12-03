@@ -52,6 +52,46 @@
       "default": 200000,
       "description": "Number of genome bins sampled by deepTools plotFingerprint"
     },
+    "peak_mode": {
+      "type": "string",
+      "enum": ["narrow", "broad", "both"],
+      "default": "narrow",
+      "description": "MACS3 peak morphology to call"
+    },
+    "peak_strength": {
+      "type": "string",
+      "enum": ["weak", "strong", "both"],
+      "default": "both",
+      "description": "Peak significance level to publish; narrow weak/strong levels are called independently"
+    },
+    "peak_p_weak": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "exclusiveMaximum": 1,
+      "default": 0.0001,
+      "description": "Weak p-value cutoff; used as the candidate threshold for narrow peaks and broad regions"
+    },
+    "peak_p_strong": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "exclusiveMaximum": 1,
+      "default": 0.00001,
+      "description": "Strong p-value cutoff; used for separate narrow calls and as the internal strong cutoff for broad peaks"
+    },
+    "peak_q_weak": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "exclusiveMaximum": 1,
+      "default": 0.1,
+      "description": "Weak q-value cutoff; used as the candidate threshold for narrow peaks and broad regions"
+    },
+    "peak_q_strong": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "exclusiveMaximum": 1,
+      "default": 0.05,
+      "description": "Strong q-value cutoff; used for separate narrow calls and as the internal strong cutoff for broad peaks"
+    },
     "slurm_partition": {
       "type": ["string", "null"],
       "description": "Optional VSC Slurm partition"

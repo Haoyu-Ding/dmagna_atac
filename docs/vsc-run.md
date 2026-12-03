@@ -113,7 +113,7 @@ export APPTAINER_TMPDIR="/tmp/$USER/apptainer_tmpdir"
 mkdir -p "$APPTAINER_CACHEDIR" "$APPTAINER_TMPDIR"
 
 apptainer build --fakeroot \
-  "$VSC_DATA/dmagna_atac/containers/dmagna-atac-0.2.0.sif" \
+  "$VSC_DATA/dmagna_atac/containers/dmagna-atac-0.4.0.sif" \
   "$HOME/dmagna_atac/containers/dmagna-atac.def"
 ```
 
@@ -199,7 +199,15 @@ sbatch \
   "$HOME/dmagna_atac/slurm/run-dmagna-atac.slurm"
 ```
 
-Replace both module placeholders with names shown by `module spider`. In the Slurm file, replace `#SBATCH --account=YOUR_ACCOUNT` with a valid account from `sam-balance`. The Slurm file supplies the reference, samplesheet, SIF, work, and output paths defined for this project. To run a new analysis, override `OUTDIR` and, when appropriate, `WORK_DIR` in the submission environment.
+Replace both module placeholders with names shown by `module spider`. In the Slurm file, replace `#SBATCH --account=YOUR_ACCOUNT` with a valid account from `sam-balance`. The Slurm file supplies the reference, samplesheet, SIF, work, and output paths defined for this project. Select peak morphology with `PEAK_MODE=narrow`, `PEAK_MODE=broad`, or `PEAK_MODE=both`, and select significance levels with `PEAK_STRENGTH=weak`, `PEAK_STRENGTH=strong`, or `PEAK_STRENGTH=both`. Defaults are `narrow` and `both`, respectively. p/q cutoffs default to the values documented in the README and can be overridden with `PEAK_P_WEAK`, `PEAK_P_STRONG`, `PEAK_Q_WEAK`, and `PEAK_Q_STRONG`. To run a new analysis, override `OUTDIR` and, when appropriate, `WORK_DIR` in the submission environment.
+
+For example, to request both morphologies and both significance levels, export the settings before submitting:
+
+```bash
+export PEAK_MODE=both
+export PEAK_STRENGTH=both
+sbatch "$HOME/dmagna_atac/slurm/run-dmagna-atac.slurm"
+```
 
 Monitor the launcher and its child tasks with:
 
@@ -219,7 +227,8 @@ results/bigwig/<sample_id>.CPM.bw
 results/deeptools/tss_profile.pdf
 results/deeptools/gene_body_heatmap.pdf
 results/deeptools/fingerprint.pdf
-results/peaks/<sample_id>.narrowPeak
+results/peaks/<sample_id>.<mode>.<metric>.peak_results/weak.*Peak
+results/peaks/<sample_id>.<mode>.<metric>.peak_results/strong.*Peak
 results/pipeline_info/samplesheet.used.csv
 results/pipeline_info/input_validation_report.txt
 results/pipeline_info/software_versions.yml
