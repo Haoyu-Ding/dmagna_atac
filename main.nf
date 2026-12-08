@@ -469,13 +469,25 @@ workflow {
     if (!(params.peak_strength in ['weak', 'strong', 'both'])) {
         error "Invalid --peak_strength '${params.peak_strength}': choose weak, strong, or both"
     }
-    if (!(params.peak_p_weak > 0 && params.peak_p_weak < 1 && params.peak_p_strong > 0 && params.peak_p_strong < 1)) {
+    def peak_p_weak
+    def peak_p_strong
+    def peak_q_weak
+    def peak_q_strong
+    try {
+        peak_p_weak = new BigDecimal(params.peak_p_weak.toString())
+        peak_p_strong = new BigDecimal(params.peak_p_strong.toString())
+        peak_q_weak = new BigDecimal(params.peak_q_weak.toString())
+        peak_q_strong = new BigDecimal(params.peak_q_strong.toString())
+    } catch (NumberFormatException e) {
+        error "Peak p/q cutoffs must be numeric values"
+    }
+    if (!(peak_p_weak > 0 && peak_p_weak < 1 && peak_p_strong > 0 && peak_p_strong < 1)) {
         error "Peak p-value cutoffs must be between 0 and 1"
     }
-    if (!(params.peak_q_weak > 0 && params.peak_q_weak < 1 && params.peak_q_strong > 0 && params.peak_q_strong < 1)) {
+    if (!(peak_q_weak > 0 && peak_q_weak < 1 && peak_q_strong > 0 && peak_q_strong < 1)) {
         error "Peak q-value cutoffs must be between 0 and 1"
     }
-    if (!(params.peak_p_strong < params.peak_p_weak && params.peak_q_strong < params.peak_q_weak)) {
+    if (!(peak_p_strong < peak_p_weak && peak_q_strong < peak_q_weak)) {
         error "Strong p/q cutoffs must be more stringent (lower) than weak cutoffs"
     }
 
@@ -524,8 +536,8 @@ workflow {
     peak_configs = []
     peak_modes.each { mode ->
         ['p', 'q'].each { type ->
-            def weak = type == 'p' ? params.peak_p_weak : params.peak_q_weak
-            def strong = type == 'p' ? params.peak_p_strong : params.peak_q_strong
+            def weak = type == 'p' ? peak_p_weak : peak_q_weak
+            def strong = type == 'p' ? peak_p_strong : peak_q_strong
             def strengths = mode == 'narrow' && params.peak_strength == 'both' ? ['weak', 'strong'] : [params.peak_strength]
             strengths.each { strength ->
                 peak_configs << [mode: mode, strength: strength, type: type, weak: weak, strong: strong]
