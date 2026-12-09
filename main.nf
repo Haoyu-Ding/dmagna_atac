@@ -522,7 +522,7 @@ workflow {
     BAM_COVERAGE(FILTER_BAM.out.filtered)
 
     deeptools_inputs = BAM_COVERAGE.out.signal
-        .collect()
+        .collect(flat: false)
         .map { rows ->
             tuple(
                 rows.collect { it[0] },
