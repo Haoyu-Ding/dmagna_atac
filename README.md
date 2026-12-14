@@ -1,5 +1,8 @@
 # dmagna-atac
 
+For a completed run, see [peak-setting comparison](docs/peak-setting-comparison.md)
+to generate p-AND-q peak sets, summary tables and four comparable signal-track figures.
+
 `dmagna-atac` is a Nextflow pipeline for processing paired-end ATAC-seq data from *Daphnia magna*. It takes raw FASTQ files, an explicit sample sheet, and a matching gene annotation as input. It produces filtered alignment files, CPM-normalized bigWig tracks, deepTools signal profiles and quality-control plots, per-sample peak calls, and run-level reports.
 
 Developed as a KU Leuven research-course project, the pipeline runs on Nextflow and Apptainer. It takes inspiration from [nf-core/atacseq](https://github.com/nf-core/atacseq) and is an independent implementation with a focused initial scope.
@@ -35,9 +38,9 @@ flowchart TD
 | Lane handling | Combines read pairs sharing a `sample_id` before trimming, producing one analysis unit per sample. |
 | Read QC and trimming | Runs FastQC before and after Cutadapt. Removes adapters and discards pairs if either read is shorter than the minimum length, which defaults to 20 bp. Additional Cutadapt options can be supplied with `--extra_cutadapt`. |
 | Alignment | Aligns paired reads with BWA-MEM2 and produces sorted, indexed BAM files. |
-| BAM processing | Removes duplicates, mitochondrial reads, unmapped or multi-mapped reads, pairs with more than four edit-distance mismatches per read, soft-clipped reads, fragments longer than 2 kb, interchromosomal pairs, and pairs outside FR orientation. Pair-level filters retain or discard both mates together. Blacklist filtering is not enabled. Produces indexed filtered BAMs, `flagstat` summaries, and a filter-count table. |
+| BAM processing | Allows soft clipping; requires at least 50 aligned query bases per mate and NM edit distance at most 6 per mate by default. Removes duplicates, QC-failed reads, mitochondrial reads, unmapped or multi-mapped reads, fragments longer than 2 kb, interchromosomal pairs, and pairs outside FR orientation. Pair-level filters retain or discard both mates together. Blacklist filtering is not enabled. Produces indexed filtered BAMs, `flagstat`, overlapping and sequential filter tables, and prefilter diagnostic tables/plots. |
 | Coverage and deepTools | Creates CPM-normalized bigWigs from filtered BAMs. `computeMatrix`, `plotProfile`, and `plotHeatmap` summarize signal around gene TSSs and across gene bodies. `plotFingerprint` uses the indexed filtered BAMs. The deepTools stage completes before peak calling. |
-| Peak calling | Supports narrow, broad, or both MACS3 modes, plus weak, strong, or both significance levels. p-value and q-value calls are separate. |
+| Peak calling | Supports narrow, broad, or both MACS3 modes, plus weak, strong, or both significance levels. Narrow peaks use joint p/q filtering of shared candidates; broad retains separate p-value and q-value calls. |
 | Reporting | Aggregates QC reports with MultiQC and records software versions, validated inputs, filter metrics, and Nextflow execution reports. |
 
 These are the stages implemented in the repository. Run completion and data quality are assessed from the corresponding VSC execution and QC reports.
@@ -76,20 +79,44 @@ Results are written under `--outdir` (default: `results/`):
 | Directory | Main contents |
 | --- | --- |
 | `alignment/` | Sorted BAM files and indexes before filtering. |
-| `filtered_bam/` | Final filtered BAM files, indexes, `flagstat` summaries, and pair-filter metrics. |
-| `bigwig/` | CPM-normalized bigWig coverage tracks, with a default 10 bp bin size. |
+| `filtered_bam/` | Final filtered BAM files, indexes, `flagstat`, overlapping pair-filter metrics, sequential loss tables, record counts, and prefilter diagnostic TSV/PNG/PDF files. |
+| `bigwig/` | CPM-normalized bigWig coverage tracks, with a default 1 bp bin size. |
 | `deeptools/` | TSS and gene-body matrices, profiles, heatmaps, fingerprint plots, count tables, and the derived gene BED file. |
 | `peaks/` | Per-sample MACS3 outputs organized by morphology (`narrow`/`broad`), strength (`weak`/`strong`/`both`), and significance metric (`p`/`q`). |
-| `qc/` | Published raw FastQC output, Cutadapt JSON reports, and the combined MultiQC report incorporating raw and trimmed-read QC. |
+| `qc/` | Published raw and trimmed FastQC output, Cutadapt JSON reports, and the combined MultiQC report incorporating raw and trimmed-read QC. Trimmed FastQC HTML/ZIP reports are independently available under `qc/trimmed/<sample>/<sample>.trimmed_fastqc/`. |
 | `pipeline_info/` | Validated sample sheet, input-file manifest, validation report, software versions, and Nextflow execution report, timeline, trace, and DAG. |
 
 The filtered BAMs, signal tracks, deepTools plots, and per-sample peak files provide the starting point for downstream analyses.
+
+### Pair filtering and prefilter diagnostics
+
+Use `--min_aligned_length 50` and `--max_nm 6` to configure filtering. `--max_nm 4` restores the earlier NM threshold. Each mate must independently meet both limits. Aligned query length is `M + I + = + X`; read length additionally includes `S`, while neither length includes `H`, `D`, or `N`. Soft clipping is allowed without rewriting the read or CIGAR. NM counts substitutions and inserted/deleted bases; missing NM fails separately from NM above the limit. These defaults are experimental settings, not thresholds validated against new biological results.
+
+The filtering process explicitly stages the repository's `bin/filter_paired_alignments.py` as a Nextflow file input and executes that staged version using the container's Python, pysam and matplotlib. Script edits are tracked as task inputs and do not require rebuilding the SIF. Existing SIF contents are unchanged.
+
+For each sample, `filtered_bam/` includes:
+
+- `<sample>.filter_metrics.tsv`: overlapping failure counts for complete primary pairs; a pair may appear under several causes, so causes cannot be summed. `pairs_failed_soft_clipped` is replaced by aligned-length and CIGAR failures; missing NM and excessive NM have separate counts.
+- `<sample>.filter_steps.tsv`: first-failure attribution, in this order: incomplete/ambiguous primary mates, unmapped, duplicate, QC fail, multi-mapped, missing NM, NM above limit, missing/invalid CIGAR, short aligned length, insert size, different chromosomes, non-FR orientation, mitochondrial. Applied steps include zero counts; blacklist has status `not_applied` and `NA` removal values. Each applied row satisfies input = removed + remaining, and initial = all sequential removals + final retained.
+- `<sample>.filter_records.tsv`: alignment-record counts for all input records and discarded non-primary records, plus a separately labelled count of query-name groups without primary records. Secondary/supplementary records are discarded without rejecting otherwise valid primary mates.
+- `<sample>.prefilter.summary.tsv` and `.counts.tsv`: mapped primary reads before pair filtering, including duplicates and primary reads from incomplete groups; R1/R2 count separately. Summary rows include clipping presence, missing/invalid CIGAR, NM available/missing, and strict NM `>2`, `>3`, `>4`, `>5`, `>6` counts. Exact frequency tables include zero clipping and lengths. All percentages explicitly use total mapped primary reads as denominator; missing NM is absent from the NM histogram. Empty denominators yield 0%.
+- `<sample>.prefilter.png` and `.pdf`: grayscale read length, aligned query length, clipped-base and NM distributions, using the same denominator as the tables. Empty distributions are labelled.
+
+`pairs_seen` and the initial sequential count mean query-name groups containing at least one primary record. Malformed/incomplete groups are counted once at the first step; subsequent rows operate on complete primary pairs. Groups containing only non-primary records do not enter the pair totals. Input must be query-name grouped, as provided by `samtools collate` in the workflow. Diagnostics are collected in the same pass after duplicate marking, before any pair filter. Missing CIGAR, unsupported CIGAR operations, nonpositive operation lengths, or a mismatch with a present query sequence's length are counted as unavailable/invalid for length histograms and fail pair filtering. Clipping presence is counted from any available `S` operation even if the CIGAR is otherwise invalid.
+
+`--bigwig_bin_size 1` sets coverage resolution and also the shared deepTools matrix bin size. CPM normalization is retained, without smoothing. This does not change MACS3 peak parameters or guarantee higher signal at every position.
 
 ### Peak-calling settings
 
 Use `--peak_mode narrow`, `--peak_mode broad`, or `--peak_mode both` to choose the MACS3 peak morphology. Use `--peak_strength weak`, `--peak_strength strong`, or `--peak_strength both` to choose significance levels. Defaults are `narrow` and `both`. Results are published under `peaks/<sample>.<mode>.<strength>.<metric>.peak_results/`.
 
-The default weak/strong cutoffs are p-value `1e-4`/`1e-5` and q-value `0.10`/`0.05`. Narrow weak and strong results are produced by separate MACS3 calls. Broad calls use MACS3's strong cutoff and weak `--broad-cutoff`; MACS3 directly produces broad regions and the nested strong signal structure. p-value and q-value always use separate calls. Strong cutoffs must be lower than weak cutoffs. Minimum fold-enrichment filtering is disabled; MACS3's reported fold-enrichment values remain in its output.
+The default weak/strong cutoffs are p-value `1e-4`/`1e-5` and q-value `0.10`/`0.05`. Strong cutoffs must be lower than weak cutoffs. Minimum fold-enrichment filtering is disabled; MACS3's reported fold-enrichment values remain in its output.
+
+For narrow mode, each sample has one MACS3 `BAMPE` call at the weak q-value cutoff (`-q 0.10` by default), including when only strong output is requested. This supplies a shared candidate set with both p/q scores. The staged repository script `bin/filter_narrow_peaks.py` selects weak peaks with `p <= 1e-4 AND q <= 0.10`, and strong peaks with `p <= 1e-5 AND q <= 0.05`, using columns 8/9 (`-log10(p/q)`) of each candidate narrowPeak record. These are summit-score conditions, not conditions on every base in the interval. Missing scores (`-1`) fail. Coordinates, names, scores and matched summit records are preserved, so strong is a subset of weak with identical intervals. p/q scores are taken from MACS3's serialized output precision.
+
+Narrow results are published under `peaks/<sample>.narrow.<strength>.pq.peak_results/`. With the default `--peak_strength both`, one directory contains `candidate.narrowPeak`, `candidate.summits.bed`, `weak.narrowPeak`, `strong.narrowPeak`, matching `weak.summits.bed`/`strong.summits.bed`, and `pq_filter_metrics.tsv` recording thresholds, candidate counts and retained/removed counts. `weak` or `strong` publishes only the requested filtered set, using the same candidate rule. Candidate files and the MACS peaks XLS remain unfiltered and are labelled separately from the final sets. Empty peak sets produce empty peak/summit files and a metrics table. MACS runs once per sample in narrow mode, rather than four times for the default two strengths and two metrics. The existing standalone `bin/compare_peak_settings.py` expects the historical separate p-call directories and is not an input reader for these new `pq` results.
+
+For broad mode, p-value and q-value still use separate calls with MACS3's strong cutoff and weak `--broad-cutoff`; MACS3 directly produces broad regions and the nested strong signal structure. Broad output retains its existing behavior and is not filtered by the new narrow p-AND-q script. `--peak_mode both` therefore runs one narrow call and two broad calls per sample. Do not override candidate significance or morphology options (`-p`, `-q`, `--broad`, `--broad-cutoff`, `--call-summits`) through `--extra_macs`; use the pipeline peak parameters.
 
 For broad mode, the weak output is `broadPeak` and the strong output is `gappedPeak`, which contains the broad region and its nested strong blocks. Selecting `both` publishes both forms from the same MACS3 call.
 

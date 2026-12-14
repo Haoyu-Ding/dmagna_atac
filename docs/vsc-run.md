@@ -227,11 +227,14 @@ results/bigwig/<sample_id>.CPM.bw
 results/deeptools/tss_profile.pdf
 results/deeptools/gene_body_heatmap.pdf
 results/deeptools/fingerprint.pdf
-results/peaks/<sample_id>.<mode>.<metric>.peak_results/weak.*Peak
-results/peaks/<sample_id>.<mode>.<metric>.peak_results/strong.*Peak
+results/peaks/<sample_id>.narrow.both.pq.peak_results/weak.narrowPeak
+results/peaks/<sample_id>.narrow.both.pq.peak_results/strong.narrowPeak
+results/peaks/<sample_id>.narrow.both.pq.peak_results/pq_filter_metrics.tsv
 results/pipeline_info/samplesheet.used.csv
 results/pipeline_info/input_validation_report.txt
 results/pipeline_info/software_versions.yml
 ```
 
 Inspect the validation report, MultiQC report, BAM flagstat files, and peak files for all samples before treating the run as biologically interpretable.
+
+The narrow paths above correspond to the default `PEAK_MODE=narrow`, `PEAK_STRENGTH=both`: one weak-q MACS3 candidate call followed by joint p/q filtering into nested weak/strong sets. If a single strength is selected, the directory uses that strength and publishes only that filtered set. Broad mode retains separate `.broad.<strength>.p.peak_results` and `.broad.<strength>.q.peak_results` directories with the existing broadPeak/gappedPeak behavior.

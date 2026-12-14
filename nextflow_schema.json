@@ -43,8 +43,20 @@
     "bigwig_bin_size": {
       "type": "integer",
       "minimum": 1,
-      "default": 10,
+      "default": 1,
       "description": "Bin size in bases for CPM-normalized bigWig coverage"
+    },
+    "min_aligned_length": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 50,
+      "description": "Minimum aligned query length per mate: M+I+=+X, excluding soft/hard clips, deletions and skips"
+    },
+    "max_nm": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 6,
+      "description": "Maximum NM edit distance per mate, including substitutions and inserted/deleted bases; missing NM fails"
     },
     "fingerprint_bins": {
       "type": "integer",
@@ -62,35 +74,35 @@
       "type": "string",
       "enum": ["weak", "strong", "both"],
       "default": "both",
-      "description": "Peak significance level to publish; narrow weak/strong levels are called independently"
+      "description": "Peak significance level to publish; narrow levels use joint p/q filtering of one shared weak-q candidate set"
     },
     "peak_p_weak": {
       "type": "number",
       "exclusiveMinimum": 0,
       "exclusiveMaximum": 1,
       "default": 0.0001,
-      "description": "Weak p-value cutoff; used as the candidate threshold for narrow peaks and broad regions"
+      "description": "Weak p-value cutoff; joint p/q filter for narrow peaks, candidate threshold for broad p calls"
     },
     "peak_p_strong": {
       "type": "number",
       "exclusiveMinimum": 0,
       "exclusiveMaximum": 1,
       "default": 0.00001,
-      "description": "Strong p-value cutoff; used for separate narrow calls and as the internal strong cutoff for broad peaks"
+      "description": "Strong p-value cutoff; joint p/q filter for narrow peaks, internal strong cutoff for broad p calls"
     },
     "peak_q_weak": {
       "type": "number",
       "exclusiveMinimum": 0,
       "exclusiveMaximum": 1,
       "default": 0.1,
-      "description": "Weak q-value cutoff; used as the candidate threshold for narrow peaks and broad regions"
+      "description": "Weak q-value cutoff; shared narrow candidate threshold and joint p/q filter, candidate threshold for broad q calls"
     },
     "peak_q_strong": {
       "type": "number",
       "exclusiveMinimum": 0,
       "exclusiveMaximum": 1,
       "default": 0.05,
-      "description": "Strong q-value cutoff; used for separate narrow calls and as the internal strong cutoff for broad peaks"
+      "description": "Strong q-value cutoff; joint p/q filter for narrow peaks, internal strong cutoff for broad q calls"
     },
     "slurm_partition": {
       "type": ["string", "null"],

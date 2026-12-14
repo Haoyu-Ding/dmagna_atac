@@ -21,7 +21,9 @@ params.adapter_r2 = 'AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT'
 params.extra_cutadapt = ''
 params.extra_bwa = ''
 params.extra_macs = ''
-params.bigwig_bin_size = 10
+params.bigwig_bin_size = 1
+params.min_aligned_length = 50
+params.max_nm = 6
 params.fingerprint_bins = 200000
 params.peak_mode = 'narrow'
 params.peak_strength = 'both'
@@ -119,7 +121,7 @@ process TRIM_READS {
 process TRIMMED_FASTQC {
     tag "${meta.sample_id}"
 
-    publishDir "${params.outdir}/qc/trimmed/${meta.sample_id}", mode: 'copy', pattern: '*_fastqc.*'
+    publishDir "${params.outdir}/qc/trimmed/${meta.sample_id}", mode: 'copy', pattern: '*'
 
     input:
     tuple val(meta), path(read1), path(read2)
@@ -171,11 +173,18 @@ process FILTER_BAM {
 
     input:
     tuple val(meta), path(sorted_bam), path(sorted_bai)
+    path filter_script
 
     output:
     tuple val(meta), path("${meta.sample_id}.filtered.bam"), path("${meta.sample_id}.filtered.bam.bai"), emit: filtered
     path "${meta.sample_id}.filtered.flagstat.txt", emit: flagstat
     path "${meta.sample_id}.filter_metrics.tsv", emit: filter_metrics
+    path "${meta.sample_id}.filter_steps.tsv", emit: filter_steps
+    path "${meta.sample_id}.filter_records.tsv", emit: filter_records
+    path "${meta.sample_id}.prefilter.summary.tsv", emit: diagnostic_summary
+    path "${meta.sample_id}.prefilter.counts.tsv", emit: diagnostic_counts
+    path "${meta.sample_id}.prefilter.png", emit: diagnostic_png
+    path "${meta.sample_id}.prefilter.pdf", emit: diagnostic_pdf
 
     script:
     """
@@ -203,12 +212,16 @@ process FILTER_BAM {
     rm -f ${meta.sample_id}.fixmate.sorted.bam
 
     samtools collate -@ ${task.cpus} -o ${meta.sample_id}.deduplicated.collated.bam ${meta.sample_id}.deduplicated.bam
-    python /opt/dmagna-atac/bin/filter_paired_alignments.py \
+    python ${filter_script} \
         --input ${meta.sample_id}.deduplicated.collated.bam \
         --output ${meta.sample_id}.filtered.unsorted.bam \
         --metrics ${meta.sample_id}.filter_metrics.tsv \
+        --steps ${meta.sample_id}.filter_steps.tsv \
+        --record-metrics ${meta.sample_id}.filter_records.tsv \
+        --diagnostics-prefix ${meta.sample_id}.prefilter \
         --mitochondrial-contig '${params.mitochondrial_contig}' \
-        --max-mismatches 4 \
+        --max-nm ${params.max_nm} \
+        --min-aligned-length ${params.min_aligned_length} \
         --max-insert-size 2000
     samtools sort -@ ${task.cpus} -o ${meta.sample_id}.filtered.bam ${meta.sample_id}.filtered.unsorted.bam
     rm -f ${meta.sample_id}.deduplicated.bam
@@ -327,6 +340,7 @@ process CALL_PEAKS {
 
     input:
     tuple val(meta), path(filtered_bam), path(filtered_bai), val(deeptools_complete), val(peak_mode), val(peak_strength), val(cutoff_type), val(weak_cutoff), val(strong_cutoff)
+    path peak_filter_script
 
     output:
     tuple val(meta), val(peak_mode), val(peak_strength), val(cutoff_type), path("${meta.sample_id}.${peak_mode}.${peak_strength}.${cutoff_type}.peak_results"), emit: peak_results
@@ -334,10 +348,46 @@ process CALL_PEAKS {
     script:
     def result_dir = "${meta.sample_id}.${peak_mode}.${peak_strength}.${cutoff_type}.peak_results"
     def run_name = "${meta.sample_id}_${peak_mode}_${peak_strength}_${cutoff_type}"
+    if (peak_mode == 'narrow') {
+        return """
+        set -euo pipefail
+        mkdir -p ${result_dir} macs3
+        macs3 callpeak \
+            -t ${filtered_bam} \
+            -f BAMPE \
+            -n ${run_name} \
+            --outdir macs3 \
+            --gsize ${params.macs_genome_size} \
+            -q ${weak_cutoff} \
+            ${params.extra_macs}
+
+        if [[ -e macs3/${run_name}_peaks.narrowPeak ]]; then
+            cp macs3/${run_name}_peaks.narrowPeak ${result_dir}/candidate.narrowPeak
+        else
+            : > ${result_dir}/candidate.narrowPeak
+        fi
+        if [[ -e macs3/${run_name}_summits.bed ]]; then
+            cp macs3/${run_name}_summits.bed ${result_dir}/candidate.summits.bed
+        else
+            : > ${result_dir}/candidate.summits.bed
+        fi
+        python ${peak_filter_script} \
+            --peaks ${result_dir}/candidate.narrowPeak \
+            --summits ${result_dir}/candidate.summits.bed \
+            --output ${result_dir} \
+            --strength ${peak_strength} \
+            --p-weak ${params.peak_p_weak} \
+            --p-strong ${params.peak_p_strong} \
+            --q-weak ${weak_cutoff} \
+            --q-strong ${strong_cutoff}
+        if [[ -s macs3/${run_name}_peaks.xls ]]; then
+            cp macs3/${run_name}_peaks.xls ${result_dir}/${run_name}_peaks.xls
+        fi
+        """
+    }
     def cutoff_flag = cutoff_type == 'p' ? '-p' : '-q'
-    def narrow_cutoff = peak_strength == 'weak' ? weak_cutoff : strong_cutoff
-    def macs_mode_args = peak_mode == 'broad' ? "--broad ${cutoff_flag} ${strong_cutoff} --broad-cutoff ${weak_cutoff}" : "${cutoff_flag} ${narrow_cutoff}"
-    def candidate_extension = peak_mode == 'broad' ? 'broadPeak' : 'narrowPeak'
+    def macs_mode_args = "--broad ${cutoff_flag} ${strong_cutoff} --broad-cutoff ${weak_cutoff}"
+    def candidate_extension = 'broadPeak'
     def candidate_file = "${result_dir}/candidate.${candidate_extension}"
     """
     set -euo pipefail
@@ -356,27 +406,18 @@ process CALL_PEAKS {
     else
         : > ${candidate_file}
     fi
-    if [[ '${peak_mode}' == 'narrow' ]]; then
-        cp ${candidate_file} ${result_dir}/${peak_strength}.narrowPeak
-        if [[ -s macs3/${run_name}_summits.bed ]]; then
-            cp macs3/${run_name}_summits.bed ${result_dir}/${peak_strength}.summits.bed
+    if [[ '${peak_strength}' == 'weak' || '${peak_strength}' == 'both' ]]; then
+        if [[ -s macs3/${run_name}_peaks.broadPeak ]]; then
+            cp macs3/${run_name}_peaks.broadPeak ${result_dir}/weak.broadPeak
         else
-            : > ${result_dir}/${peak_strength}.summits.bed
+            : > ${result_dir}/weak.broadPeak
         fi
-    else
-        if [[ '${peak_strength}' == 'weak' || '${peak_strength}' == 'both' ]]; then
-            if [[ -s macs3/${run_name}_peaks.broadPeak ]]; then
-                cp macs3/${run_name}_peaks.broadPeak ${result_dir}/weak.broadPeak
-            else
-                : > ${result_dir}/weak.broadPeak
-            fi
-        fi
-        if [[ '${peak_strength}' == 'strong' || '${peak_strength}' == 'both' ]]; then
-            if [[ -s macs3/${run_name}_peaks.gappedPeak ]]; then
-                cp macs3/${run_name}_peaks.gappedPeak ${result_dir}/strong.gappedPeak
-            else
-                : > ${result_dir}/strong.gappedPeak
-            fi
+    fi
+    if [[ '${peak_strength}' == 'strong' || '${peak_strength}' == 'both' ]]; then
+        if [[ -s macs3/${run_name}_peaks.gappedPeak ]]; then
+            cp macs3/${run_name}_peaks.gappedPeak ${result_dir}/strong.gappedPeak
+        else
+            : > ${result_dir}/strong.gappedPeak
         fi
     fi
 
@@ -518,7 +559,7 @@ workflow {
     TRIM_READS(sample_rows)
     TRIMMED_FASTQC(TRIM_READS.out.trimmed)
     ALIGN_READS(TRIM_READS.out.trimmed, reference_ch, bwa_index_ch)
-    FILTER_BAM(ALIGN_READS.out.aligned)
+    FILTER_BAM(ALIGN_READS.out.aligned, Channel.value(file("${projectDir}/bin/filter_paired_alignments.py", checkIfExists: true)))
     BAM_COVERAGE(FILTER_BAM.out.filtered)
 
     deeptools_inputs = BAM_COVERAGE.out.signal
@@ -535,12 +576,13 @@ workflow {
     peak_modes = params.peak_mode == 'both' ? ['narrow', 'broad'] : [params.peak_mode]
     peak_configs = []
     peak_modes.each { mode ->
-        ['p', 'q'].each { type ->
-            def weak = type == 'p' ? peak_p_weak : peak_q_weak
-            def strong = type == 'p' ? peak_p_strong : peak_q_strong
-            def strengths = mode == 'narrow' && params.peak_strength == 'both' ? ['weak', 'strong'] : [params.peak_strength]
-            strengths.each { strength ->
-                peak_configs << [mode: mode, strength: strength, type: type, weak: weak, strong: strong]
+        if (mode == 'narrow') {
+            peak_configs << [mode: mode, strength: params.peak_strength, type: 'pq', weak: peak_q_weak, strong: peak_q_strong]
+        } else {
+            ['p', 'q'].each { type ->
+                def weak = type == 'p' ? peak_p_weak : peak_q_weak
+                def strong = type == 'p' ? peak_p_strong : peak_q_strong
+                peak_configs << [mode: mode, strength: params.peak_strength, type: type, weak: weak, strong: strong]
             }
         }
     }
@@ -551,7 +593,7 @@ workflow {
                 tuple(row[0], row[1], row[2], row[3], config.mode, config.strength, config.type, config.weak, config.strong)
             }
         }
-    CALL_PEAKS(peak_inputs)
+    CALL_PEAKS(peak_inputs, Channel.value(file("${projectDir}/bin/filter_narrow_peaks.py", checkIfExists: true)))
 
     MULTIQC_SUMMARY(
         RAW_FASTQC.out.raw_qc.map { meta, report_dir -> report_dir }.collect(),

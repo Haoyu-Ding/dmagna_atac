@@ -26,7 +26,7 @@ The first version will process an arbitrary number of paired-end ATAC-seq sample
 - CPM-normalized bigWig coverage.
 - deepTools TSS and gene-body profiles/heatmaps and BAM-based fingerprint QC.
 - Per-sample peak calling in paired-end mode.
-- Selectable narrow, broad, or combined peak modes with separate p-value and q-value result sets.
+- Selectable narrow, broad, or combined peak modes; narrow uses joint p/q filtering, broad retains separate p-value and q-value calls.
 - Selectable weak/strong peak outputs; minimum fold-enrichment filtering is disabled by default.
 - Per-sample and run-level QC summaries.
 - Nextflow execution reports and a record of the validated input.
@@ -203,9 +203,9 @@ The deepTools stage uses all samples' bigWigs for the same annotation-derived ge
 
 ### 9.3 Peak-calling modes and score thresholds
 
-The `--peak_mode` parameter accepts `narrow`, `broad`, or `both` (default: `narrow`). The `--peak_strength` parameter accepts `weak`, `strong`, or `both` (default: `both`). p-value and q-value calls are always separate. The defaults are p-value weak/strong `1e-4`/`1e-5` and q-value weak/strong `0.10`/`0.05`; strong cutoffs must be more stringent (numerically lower) than weak cutoffs.
+The `--peak_mode` parameter accepts `narrow`, `broad`, or `both` (default: `narrow`). The `--peak_strength` parameter accepts `weak`, `strong`, or `both` (default: `both`). The defaults are p-value weak/strong `1e-4`/`1e-5` and q-value weak/strong `0.10`/`0.05`; strong cutoffs must be more stringent (numerically lower) than weak cutoffs.
 
-In narrow mode, weak and strong peaks are produced by separate MACS3 calls at the corresponding cutoff. In broad mode, each MACS3 call uses the strong cutoff (`-p` or `-q`) together with the weak `--broad-cutoff`; MACS3 produces `broadPeak` for broad regions and `gappedPeak` for the broad regions with nested strong blocks. The strength selector controls which of these outputs are retained. No minimum fold-enrichment cutoff is applied; reported fold-enrichment values remain in the MACS3 files.
+In narrow mode, one MACS3 call at the weak q cutoff supplies shared candidates. The staged repository script `bin/filter_narrow_peaks.py` selects weak and strong subsets by requiring both corresponding p and q cutoffs on each record's summit scores (narrowPeak columns 8/9). Coordinates and matching summit records are preserved, guaranteeing strong is a subset of weak; this does not enforce the thresholds at every base of the interval. Output uses the `pq` directory suffix and includes candidate files and `pq_filter_metrics.tsv`. In broad mode, p/q calls remain separate: each uses the strong cutoff (`-p` or `-q`) together with the weak `--broad-cutoff`; MACS3 produces `broadPeak` for broad regions and `gappedPeak` for the broad regions with nested strong blocks. The strength selector controls which outputs are retained. No minimum fold-enrichment cutoff is applied; reported fold-enrichment values remain in the MACS3 files.
 
 ### 9.1 Alignment filtering contract
 
@@ -251,10 +251,14 @@ results/
 │   ├── gene_body_heatmap.pdf
 │   └── fingerprint.pdf
 ├── peaks/
-│   ├── <sample_id>.narrow.weak.p.peak_results/
+│   ├── <sample_id>.narrow.both.pq.peak_results/
+│   │   ├── candidate.narrowPeak
+│   │   ├── candidate.summits.bed
 │   │   ├── weak.narrowPeak
-│   │   └── weak.summits.bed
-│   ├── <sample_id>.narrow.strong.q.peak_results/
+│   │   ├── strong.narrowPeak
+│   │   ├── weak.summits.bed
+│   │   ├── strong.summits.bed
+│   │   └── pq_filter_metrics.tsv
 │   ├── <sample_id>.broad.both.p.peak_results/
 │   │   ├── weak.broadPeak
 │   │   └── strong.gappedPeak
