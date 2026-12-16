@@ -6,7 +6,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
-#SBATCH --mem=2G
+#SBATCH --mem=16G
 #SBATCH --time=2-00:00:00
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=haoyu.ding@student.kuleuven.be
@@ -24,6 +24,7 @@ die() {
 PROJECT_ROOT="${PROJECT_ROOT:-$HOME/dmagna_atac}"
 DATA_ROOT="${VSC_DATA:?VSC_DATA is not set}"
 SCRATCH_ROOT="${VSC_SCRATCH:?VSC_SCRATCH is not set}"
+READS_ROOT="$SCRATCH_ROOT/dmagna_atac/reads"
 ACCOUNT="${SLURM_JOB_ACCOUNT:-}"
 PIPELINE_PARTITION="${SLURM_JOB_PARTITION:-batch}"
 
@@ -47,6 +48,7 @@ OUTDIR="${OUTDIR:-$DATA_ROOT/dmagna_atac/results/run-002-nextera}"
 WORK_DIR="${WORK_DIR:-$SCRATCH_ROOT/dmagna_atac/work}"
 
 [[ -d "$PROJECT_ROOT" ]] || die "Project directory not found: $PROJECT_ROOT"
+[[ -d "$READS_ROOT" ]] || die "Reads directory not found: $READS_ROOT"
 [[ -r "$SIF" ]] || die "Container not readable: $SIF"
 [[ -r "$SAMPLESHEET" ]] || die "Samplesheet not readable: $SAMPLESHEET"
 [[ -r "$REFERENCE_FASTA" ]] || die "Reference FASTA not readable: $REFERENCE_FASTA"
@@ -91,4 +93,5 @@ exec nextflow run "$PROJECT_ROOT" \
     --container "$SIF" \
     --outdir "$OUTDIR" \
     --slurm_account "$ACCOUNT" \
-    --slurm_partition "$PIPELINE_PARTITION"
+    --slurm_partition "$PIPELINE_PARTITION" \
+    -process.containerOptions "--bind $READS_ROOT:$READS_ROOT"
