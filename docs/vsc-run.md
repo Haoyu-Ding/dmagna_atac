@@ -216,6 +216,29 @@ squeue --clusters=wice --user "$USER"
 tail -f "$VSC_DATA/dmagna_atac/logs/dmagna-atac-<JOBID>.out"
 ```
 
+### Recover from alignment memory failures
+
+If `ALIGN_READS` fails with `samtools sort: truncated file`, inspect the failed
+task's `.command.log` as well as `.command.err`. A Slurm message such as
+`Detected 1 oom_kill event` confirms that at least one process in that job step
+was killed for exceeding its memory limit; the truncated stream alone does not
+establish the cause.
+
+`ALIGN_READS` requests 32 GB for BWA-MEM2 and sorting together. Its piped
+`samtools sort` uses two additional threads and `-m 1G` to limit its per-thread
+sorting buffer. These buffers are not a hard limit on the combined job's memory.
+Adjust the `ALIGN_READS` memory directive in `nextflow.config` if more memory is
+needed, rather than the launcher's `#SBATCH --mem`, which applies to Nextflow
+itself.
+
+After updating the workflow on VSC, resubmit the launcher from the same launch
+directory with the same settings and work directory. It already uses `-resume`.
+Keep the launch directory's `.nextflow/` cache and the work directory. Successful
+tasks with unchanged inputs and commands can be reused; changing the alignment
+command reruns alignment tasks and may rerun their downstream tasks. The existing
+SIF image can be reused because this change only modifies workflow resources and
+command options.
+
 ## 9. Verify a completed run
 
 The run is complete only when Nextflow reports success and the result directory contains:

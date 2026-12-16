@@ -160,7 +160,7 @@ process ALIGN_READS {
         ${reference_name} \
         ${read1} \
         ${read2} \
-        | samtools sort -@ ${task.cpus} -o ${meta.sample_id}.sorted.bam -
+        | samtools sort -@ 2 -m 1G -o ${meta.sample_id}.sorted.bam -
     samtools index -@ ${task.cpus} ${meta.sample_id}.sorted.bam
     """
 }
