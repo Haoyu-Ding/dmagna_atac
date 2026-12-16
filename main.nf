@@ -16,8 +16,8 @@ params.macs_genome_size = null
 params.outdir = 'results'
 params.container = null
 params.min_length = 20
-params.adapter_r1 = 'AGATCGGAAGAGCACACGTCTGAACTCCAGTCA'
-params.adapter_r2 = 'AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT'
+params.adapter_r1 = 'CTGTCTCTTATACACATCT'
+params.adapter_r2 = 'CTGTCTCTTATACACATCT'
 params.extra_cutadapt = ''
 params.extra_bwa = ''
 params.extra_macs = ''
@@ -440,14 +440,21 @@ process MULTIQC_SUMMARY {
     path alignment_reports
     path peak_reports
     path deeptools_reports
+    path multiqc_config_script
 
     output:
     path 'multiqc', emit: multiqc
 
     script:
     """
+    set -euo pipefail
     mkdir -p multiqc
+    python ${multiqc_config_script} \
+        --root . \
+        --output multiqc/multiqc_config.json \
+        --manifest multiqc/fastqc_labels.tsv
     multiqc . \
+        --config multiqc/multiqc_config.json \
         --force \
         --outdir multiqc \
         --filename multiqc_report.html
@@ -602,6 +609,7 @@ workflow {
         FILTER_BAM.out.flagstat.collect(),
         CALL_PEAKS.out.peak_results.map { meta, mode, strength, type, result_dir -> result_dir }.collect(),
         DEEPTOOLS_QC.out.reports,
+        Channel.value(file("${projectDir}/bin/make_multiqc_config.py", checkIfExists: true)),
     )
     SOFTWARE_VERSIONS(Channel.value(true))
 }

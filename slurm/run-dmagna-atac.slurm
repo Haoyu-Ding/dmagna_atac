@@ -35,13 +35,15 @@ SAMPLESHEET="${SAMPLESHEET:-$DATA_ROOT/dmagna_atac/metadata/samplesheet.csv}"
 REFERENCE_FASTA="${REFERENCE_FASTA:-$DATA_ROOT/dmagna_atac/reference/GCA_030254905.1/dmagna_GCA_030254905.1.fa}"
 BWA_INDEX_DIR="${BWA_INDEX_DIR:-$DATA_ROOT/dmagna_atac/reference/GCA_030254905.1/index}"
 GENE_ANNOTATION="${GENE_ANNOTATION:-$DATA_ROOT/dmagna_atac/reference/GCA_030254905.1/annotation.gff3.gz}"
+ADAPTER_R1="${ADAPTER_R1:-CTGTCTCTTATACACATCT}"
+ADAPTER_R2="${ADAPTER_R2:-CTGTCTCTTATACACATCT}"
 PEAK_MODE="${PEAK_MODE:-narrow}"
 PEAK_STRENGTH="${PEAK_STRENGTH:-both}"
 PEAK_P_WEAK="${PEAK_P_WEAK:-1e-4}"
 PEAK_P_STRONG="${PEAK_P_STRONG:-1e-5}"
 PEAK_Q_WEAK="${PEAK_Q_WEAK:-0.10}"
 PEAK_Q_STRONG="${PEAK_Q_STRONG:-0.05}"
-OUTDIR="${OUTDIR:-$DATA_ROOT/dmagna_atac/results/run-001}"
+OUTDIR="${OUTDIR:-$DATA_ROOT/dmagna_atac/results/run-002-nextera}"
 WORK_DIR="${WORK_DIR:-$SCRATCH_ROOT/dmagna_atac/work}"
 
 [[ -d "$PROJECT_ROOT" ]] || die "Project directory not found: $PROJECT_ROOT"
@@ -76,6 +78,8 @@ exec nextflow run "$PROJECT_ROOT" \
     --reference_fasta "$REFERENCE_FASTA" \
     --bwa_index_dir "$BWA_INDEX_DIR" \
     --gene_annotation "$GENE_ANNOTATION" \
+    --adapter_r1 "$ADAPTER_R1" \
+    --adapter_r2 "$ADAPTER_R2" \
     --peak_mode "$PEAK_MODE" \
     --peak_strength "$PEAK_STRENGTH" \
     --peak_p_weak "$PEAK_P_WEAK" \

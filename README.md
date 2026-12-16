@@ -43,7 +43,21 @@ flowchart TD
 | Peak calling | Supports narrow, broad, or both MACS3 modes, plus weak, strong, or both significance levels. Narrow peaks use joint p/q filtering of shared candidates; broad retains separate p-value and q-value calls. |
 | Reporting | Aggregates QC reports with MultiQC and records software versions, validated inputs, filter metrics, and Nextflow execution reports. |
 
+MultiQC labels FastQC reports as `sample | raw/trimmed | R1/R2`, keeping both
+mates and both processing stages separate. Raw reports from multiple lanes
+include the input filename to keep each lane distinct.
+`qc/multiqc/fastqc_labels.tsv` records each label's source, and
+`qc/multiqc/multiqc_config.json` preserves the naming configuration.
+
 These are the stages implemented in the repository. Run completion and data quality are assessed from the corresponding VSC execution and QC reports.
+
+Adapter trimming defaults to the Nextera sequence `CTGTCTCTTATACACATCT` for
+both mates; override with `--adapter_r1` and `--adapter_r2` for other libraries.
+The existing `slurm/run-dmagna-atac.slurm` launcher passes these adapters
+explicitly and defaults to a separate `run-002-nextera` output directory.
+Set `ADAPTER_R1`, `ADAPTER_R2`, or `OUTDIR` in the submission environment to
+override them. It resumes the existing work cache; changed trimming commands
+invalidate downstream cached tasks.
 
 ## Inputs
 
