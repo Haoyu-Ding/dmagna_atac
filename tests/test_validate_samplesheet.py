@@ -24,7 +24,7 @@ class ValidateSamplesheetTests(unittest.TestCase):
 
     def write_sheet(self, directory: Path, rows, extra_header=False):
         sheet = directory / "samplesheet.csv"
-        header = ["sample_id", "fastq_1", "fastq_2", "condition", "replicate"]
+        header = ["sample_id", "fastq_1", "fastq_2", "clone", "treatment", "replicate", "batch"]
         if extra_header:
             header.append("notes")
         with sheet.open("w", newline="", encoding="utf-8") as handle:
@@ -41,14 +41,18 @@ class ValidateSamplesheetTests(unittest.TestCase):
             sheet = self.write_sheet(
                 directory,
                 [
-                    {"sample_id": "sample_A", "fastq_1": r1.name, "fastq_2": r2.name, "condition": "fish", "replicate": "1"},
-                    {"sample_id": "sample_A", "fastq_1": r1b.name, "fastq_2": r2b.name, "condition": "fish", "replicate": "1"},
+                    {"sample_id": "sample_A", "fastq_1": r1.name, "fastq_2": r2.name, "clone": "clone_1", "treatment": "fish", "replicate": "1", "batch": "batch_1"},
+                    {"sample_id": "sample_A", "fastq_1": r1b.name, "fastq_2": r2b.name, "clone": "clone_1", "treatment": "fish", "replicate": "1", "batch": "batch_1"},
                 ],
             )
             result = MODULE.validate_samplesheet(sheet)
             self.assertEqual(result.errors, [])
             self.assertEqual(len(result.rows), 2)
             self.assertEqual(result.rows[0]["fastq_1"], str(r1.resolve()))
+            self.assertEqual(result.rows[0]["clone"], "clone_1")
+            self.assertEqual(result.rows[0]["treatment"], "fish")
+            self.assertEqual(result.rows[0]["replicate"], "1")
+            self.assertEqual(result.rows[0]["batch"], "batch_1")
 
     def test_mismatched_pair_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -57,7 +61,7 @@ class ValidateSamplesheetTests(unittest.TestCase):
             _, r2 = self.make_fastq_pair(directory, "sampleB_L001")
             sheet = self.write_sheet(
                 directory,
-                [{"sample_id": "sample_A", "fastq_1": r1.name, "fastq_2": r2.name, "condition": "", "replicate": ""}],
+                [{"sample_id": "sample_A", "fastq_1": r1.name, "fastq_2": r2.name, "clone": "clone_1", "treatment": "fish", "replicate": "1", "batch": "batch_1"}],
             )
             result = MODULE.validate_samplesheet(sheet)
             self.assertTrue(any("same sequencing unit" in error for error in result.errors))
@@ -70,8 +74,8 @@ class ValidateSamplesheetTests(unittest.TestCase):
             sheet = self.write_sheet(
                 directory,
                 [
-                    {"sample_id": "sample_A", "fastq_1": r1.name, "fastq_2": r2.name, "condition": "fish", "replicate": "1"},
-                    {"sample_id": "sample_A", "fastq_1": r1b.name, "fastq_2": r2b.name, "condition": "control", "replicate": "1"},
+                    {"sample_id": "sample_A", "fastq_1": r1.name, "fastq_2": r2.name, "clone": "clone_1", "treatment": "fish", "replicate": "1", "batch": "batch_1"},
+                    {"sample_id": "sample_A", "fastq_1": r1b.name, "fastq_2": r2b.name, "clone": "clone_1", "treatment": "control", "replicate": "1", "batch": "batch_1"},
                 ],
             )
             result = MODULE.validate_samplesheet(sheet)
@@ -83,7 +87,7 @@ class ValidateSamplesheetTests(unittest.TestCase):
             r1, r2 = self.make_fastq_pair(directory, "sampleA_L001")
             sheet = self.write_sheet(
                 directory,
-                [{"sample_id": "sample_A", "fastq_1": r1.name, "fastq_2": r2.name, "condition": "fish", "replicate": "1", "notes": "keep"}],
+                [{"sample_id": "sample_A", "fastq_1": r1.name, "fastq_2": r2.name, "clone": "clone_1", "treatment": "fish", "replicate": "1", "batch": "batch_1", "notes": "keep"}],
                 extra_header=True,
             )
             result = MODULE.validate_samplesheet(sheet)

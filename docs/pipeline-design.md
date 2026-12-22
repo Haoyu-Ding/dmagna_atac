@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-This document defines the design of the first version of an independent ATAC-seq analysis pipeline for *Daphnia magna*.
+This document defines the design of a configurable ATAC-seq pipeline, currently configured for *Daphnia magna*.
 
 The pipeline will be developed with Nextflow, executed on the KU Leuven VSC, and run with version-controlled containerised software. The workflow is inspired by the general structure of `nf-core/atacseq`, but it is an independent implementation with a smaller and explicitly defined scope.
 
@@ -18,7 +18,7 @@ The first version will process an arbitrary number of paired-end ATAC-seq sample
 - Input validation before computational analysis.
 - Raw-read quality control.
 - Adapter and quality trimming.
-- Alignment to a fixed *D. magna* reference genome.
+- Alignment to a user-selected reference genome, assembly, annotation, and BWA-MEM2 index.
 - BAM sorting and indexing.
 - Filtering of unsuitable alignments.
 - PCR duplicate and mitochondrial-read handling.
@@ -29,6 +29,9 @@ The first version will process an arbitrary number of paired-end ATAC-seq sample
 - Selectable narrow, broad, or combined peak modes; narrow uses joint p/q filtering, broad retains separate p-value and q-value calls.
 - Selectable weak/strong peak outputs; minimum fold-enrichment filtering is disabled by default.
 - Per-sample and run-level QC summaries.
+- MAPQ distributions and threshold-sensitivity diagnostics, with a configurable minimum defaulting to 1.
+- A gated two-phase workflow: library QC and MultiQC first; TOBIAS footprinting only after approval of the matching Phase 1 manifest.
+- Configurable Tn5 shifts for insertion-site QC and shifted fragment exports.
 - Nextflow execution reports and a record of the validated input.
 
 ### Not included
@@ -38,9 +41,11 @@ The first version will process an arbitrary number of paired-end ATAC-seq sample
 - Automatic assignment of Fish, Control, treatment, or replicate status.
 - Analysis of `Undetermined` reads.
 - Use of I1/I2 index-read FASTQ files for peak calling.
-- Differential accessibility analysis.
-- Consensus peak construction.
-- Peak annotation, motif analysis, and functional enrichment.
+- Condition-aware differential accessibility analysis.
+- Replicate-supported consensus peak construction.
+- Group-specific TOBIAS differential binding analysis.
+- Peak annotation and functional enrichment.
+- Peak annotation and functional enrichment.
 - Biological conclusions about Fish versus Control samples.
 
 ## 3. Input design principle
@@ -58,10 +63,10 @@ This design prevents unrelated samples, `Undetermined` reads, or additional demu
 
 ## 4. Sample sheet specification
 
-The first version will accept a comma-separated file with the following columns:
+The sample sheet accepts a comma-separated file with the following columns:
 
 ```text
-sample_id,fastq_1,fastq_2,condition,replicate
+sample_id,fastq_1,fastq_2,clone,treatment,replicate,batch
 ```
 
 ### Required columns
@@ -71,15 +76,12 @@ sample_id,fastq_1,fastq_2,condition,replicate
 | `sample_id` | Stable identifier for one biological sample or analysed library | Required; unique after lane/run grouping |
 | `fastq_1` | Path to the R1 FASTQ file | Required; must exist and be gzipped |
 | `fastq_2` | Path to the R2 FASTQ file | Required; must exist and be gzipped |
+| `clone` | Clone or genotype identifier | Required column; blank values are allowed with a validation warning |
+| `treatment` | Experimental treatment or group, for example `fish` or `control` | Required column; blank values are allowed with a validation warning |
+| `replicate` | Biological replicate identifier | Required column; blank values are allowed with a validation warning |
+| `batch` | Batch identifier recorded for the experiment | Required column; blank values are allowed with a validation warning |
 
-### Optional metadata columns
-
-| Column | Meaning | Version 1 use |
-|---|---|---|
-| `condition` | Experimental condition, for example `fish` or `control` | Recorded and propagated as metadata; not used for peak calling decisions |
-| `replicate` | Biological replicate identifier | Recorded and propagated as metadata; not used for statistical testing |
-
-Additional columns may be added later, but unknown columns should generate a warning rather than silently changing workflow behaviour.
+These metadata values are recorded in run/QC outputs but do not currently control peak calling or statistical testing. Additional columns may be added later; unknown columns generate a warning rather than silently changing workflow behaviour.
 
 ## 5. Sample, library, and lane semantics
 
@@ -88,32 +90,34 @@ In version 1, one `sample_id` represents one unit for which a final BAM file and
 If the same biological sample was sequenced over multiple lanes or split into multiple FASTQ files, the rows must use the same `sample_id`:
 
 ```text
-sample_A,/data/sample_A_L001_R1.fastq.gz,/data/sample_A_L001_R2.fastq.gz,fish,1
-sample_A,/data/sample_A_L002_R1.fastq.gz,/data/sample_A_L002_R2.fastq.gz,fish,1
+sample_A,/data/sample_A_L001_R1.fastq.gz,/data/sample_A_L001_R2.fastq.gz,clone_1,fish,1,batch_1
+sample_A,/data/sample_A_L002_R1.fastq.gz,/data/sample_A_L002_R2.fastq.gz,clone_1,fish,1,batch_1
 ```
 
 The pipeline will validate that the metadata for repeated `sample_id` values is consistent, then combine the corresponding read pairs before downstream sample-level analysis.
 
-Different biological replicates must have different `sample_id` values, even when they belong to the same condition:
+Different biological replicates must have different `sample_id` values, even when they belong to the same treatment:
 
 ```text
-fish_rep1,...,fish,1
-fish_rep2,...,fish,2
+fish_rep1,...,clone_1,fish,1,batch_1
+fish_rep2,...,clone_1,fish,2,batch_1
 ```
 
-The current project-specific assignment of `condition` and `replicate` must be confirmed from the experimental record before the final sample sheet is committed.
+Repeated rows for the same `sample_id` must have identical clone, treatment, replicate, and batch values. Confirm the current project-specific values from the experimental record; do not infer clone or batch from filenames.
 
 ## 6. Example sample sheet for the current dataset
 
 The following is an example only. The exact file paths will be filled in on the VSC after the data transfer.
 
 ```csv
-sample_id,fastq_1,fastq_2,condition,replicate
-fish_r4,/path/to/GC187803_CCTGTCAT-ATGACAGG_S17_L001_R1_001.fastq.gz,/path/to/GC187803_CCTGTCAT-ATGACAGG_S17_L001_R2_001.fastq.gz,fish,1
-fish_r5,/path/to/GC187803_TTAGGTCG-CGACCTAA_S22_L001_R1_001.fastq.gz,/path/to/GC187803_TTAGGTCG-CGACCTAA_S22_L001_R2_001.fastq.gz,fish,2
-control_r4,/path/to/GC187803_GTGCCATA-TATGGCAC_S20_L001_R1_001.fastq.gz,/path/to/GC187803_GTGCCATA-TATGGCAC_S20_L001_R2_001.fastq.gz,control,1
-control_r1,/path/to/GC187803_GGCGTTAT-ATAACGCC_S19_L001_R1_001.fastq.gz,/path/to/GC187803_GGCGTTAT-ATAACGCC_S19_L001_R2_001.fastq.gz,control,2
+sample_id,fastq_1,fastq_2,clone,treatment,replicate,batch
+fish_r4,/path/to/GC187803_CCTGTCAT-ATGACAGG_S17_L001_R1_001.fastq.gz,/path/to/GC187803_CCTGTCAT-ATGACAGG_S17_L001_R2_001.fastq.gz,,,,
+fish_r5,/path/to/GC187803_TTAGGTCG-CGACCTAA_S22_L001_R1_001.fastq.gz,/path/to/GC187803_TTAGGTCG-CGACCTAA_S22_L001_R2_001.fastq.gz,,,,
+control_r4,/path/to/GC187803_GTGCCATA-TATGGCAC_S20_L001_R1_001.fastq.gz,/path/to/GC187803_GTGCCATA-TATGGCAC_S20_L001_R2_001.fastq.gz,,,,
+control_r1,/path/to/GC187803_GGCGTTAT-ATAACGCC_S19_L001_R1_001.fastq.gz,/path/to/GC187803_GGCGTTAT-ATAACGCC_S19_L001_R2_001.fastq.gz,,,,
 ```
+
+Metadata cells are intentionally blank here because clone, treatment, replicate, and batch assignments must be confirmed from the experimental record.
 
 The workflow itself will not contain these four names. They are only one possible sample sheet supplied by the user for one run.
 
@@ -136,11 +140,13 @@ The validation stage must check:
 4. FASTQ files use `.fastq.gz` or `.fq.gz` extensions.
 5. Every sample has both R1 and R2.
 6. R1 and R2 filenames belong to the same sequencing unit.
-7. Repeated `sample_id` rows have consistent condition and replicate metadata.
+7. Repeated `sample_id` rows have consistent clone, treatment, replicate, and batch metadata.
 8. No sample has conflicting or duplicated read-pair entries.
 9. At least one valid sample remains after validation.
 
 The pipeline should stop with a clear error for invalid input. It must not silently remove files or repair ambiguous pairings.
+
+All four metadata headers must be present. Empty metadata cells do not block library QC, but the validator lists affected samples in `input_validation_report.txt` so they can be completed from the experimental record.
 
 The validation implementation should use a sample-sheet schema, preferably through the Nextflow schema ecosystem, so required fields, file paths, and field formats are checked before the workflow channel is created.
 
@@ -156,8 +162,10 @@ Conceptually, `meta` contains:
 
 ```text
 sample_id
-condition
+clone
+treatment
 replicate
+batch
 ```
 
 All processes receive this dynamic tuple. No process should refer directly to a fixed sample name or a fixed number of samples.
@@ -196,10 +204,14 @@ flowchart LR
     K --> M["MACS3 paired-end peak calling"]
     L --> M
     M --> N["Per-sample peaks and QC"]
-    N --> O["Run-level summary"]
+    I --> N2["Tn5-shifted fragment export and MAPQ diagnostics"]
+    N --> O["Library QC overview and MultiQC"]
+    O --> P["Phase 1 manifest and manual approval"]
+    P -->|"approved run ID"| Q["Phase 2: TOBIAS motif scan and per-library footprinting"]
+    Q --> R["Per-motif comparison plots across samples"]
 ```
 
-The deepTools stage uses all samples' bigWigs for the same annotation-derived gene intervals. `plotFingerprint` uses all filtered, indexed BAMs. Peak calling starts after this QC stage completes. A merged set of called peaks is not an input to these plots; that set can only be constructed after peak calling and is outside this stage. Peak calls remain independent per `sample_id`.
+The deepTools stage uses all samples' bigWigs for the same annotation-derived gene intervals. `plotFingerprint` uses all filtered, indexed BAMs. The strong-narrow-peak union supports descriptive FRiP and Phase 2 TOBIAS regions; it is not a replicate-supported consensus. Condition-aware consensus peaks and statistical modeling await confirmation of the experimental metadata and replicate design.
 
 ### 9.3 Peak-calling modes and score thresholds
 
@@ -212,13 +224,13 @@ In narrow mode, one MACS3 call at the weak q cutoff supplies shared candidates. 
 After duplicate marking/removal and before indexing the final filtered BAM, retain only complete pairs that pass all of these rules:
 
 - both mates are mapped primary alignments, not duplicates, and not QC-failed;
-- each read has MAPQ at least 1 and no more than four `NM` edit-distance mismatches;
+- each read meets the configured minimum MAPQ (default 1) and the configured `NM` edit-distance maximum (default 6);
 - neither read is soft-clipped;
 - the fragment is no longer than 2,000 bp;
 - both mates map to the same reference sequence and have FR orientation;
 - neither mate maps to the named mitochondrial contig.
 
-If either mate fails, discard the pair. No blacklist BED is used. A per-sample TSV records the number of retained and removed pairs and pair-level filter reasons.
+If either mate fails, discard the pair. MAPQ 255 is recorded as unavailable and fails filtering. The prefilter report includes exact MAPQ counts and expected retention across thresholds, including 30 for comparison. No blacklist BED is used. A per-sample TSV records the number of retained and removed pairs and pair-level filter reasons.
 
 ### 9.2 Coverage and deepTools
 
@@ -233,6 +245,7 @@ results/
 ├── qc/
 │   ├── raw/
 │   ├── trimmed/
+│   ├── library_qc/
 │   └── multiqc/
 ├── alignment/
 │   ├── <sample_id>.sorted.bam
@@ -244,6 +257,8 @@ results/
 │   └── <sample_id>.filter_metrics.tsv
 ├── bigwig/
 │   └── <sample_id>.CPM.bw
+├── fragments/
+│   └── <sample_id>.fragments.tsv.gz[.tbi]
 ├── deeptools/
 │   ├── tss_profile.pdf
 │   ├── tss_heatmap.pdf
@@ -267,6 +282,9 @@ results/
     ├── samplesheet.used.csv
     ├── input_files.tsv
     ├── input_validation_report.txt
+    ├── reference_manifest.json
+    ├── phase1_manifest.json
+    ├── phase1_approval.template.json
     ├── software_versions.yml
     ├── execution_report.html
     ├── execution_timeline.html
@@ -274,6 +292,8 @@ results/
 ```
 
 The copied `samplesheet.used.csv` is important: it records the exact input selection for that run, including the files that were intentionally excluded from the directory.
+
+The validated sample sheet and `input_files.tsv` also preserve clone, treatment, replicate, and batch values. The Phase 1 manifest and library-QC summary repeat these sample-level metadata for traceability.
 
 ## 11. Container and execution design
 
@@ -294,7 +314,7 @@ The VSC is used to:
 - run the containerised tools;
 - inspect and archive results.
 
-The Apptainer definition at `containers/dmagna-atac.def` is the software-environment definition. It installs the pinned packages from `environment.yml` and is built on VSC into a versioned SIF image. The `vsc` Nextflow profile uses Slurm and executes every process with that local SIF image. See the [VSC container documentation](https://docs.vscentrum.be/compute/software/installing_software/containers.html) and the project-specific [VSC run guide](vsc-run.md).
+The Apptainer definition at `containers/dmagna-atac.def` installs pinned base packages from `environment.yml` and the isolated TOBIAS environment from `environment-tobias.yml`. Build it on VSC into a versioned SIF image. The `vsc` Nextflow profile uses Slurm and executes every process with that local SIF image. See the [VSC container documentation](https://docs.vscentrum.be/compute/software/installing_software/containers.html) and the project-specific [VSC run guide](vsc-run.md).
 
 ## 12. First-version acceptance criteria
 

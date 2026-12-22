@@ -3,13 +3,13 @@
 For a completed run, see [peak-setting comparison](docs/peak-setting-comparison.md)
 to generate p-AND-q peak sets, summary tables and four comparable signal-track figures.
 
-`dmagna-atac` is a Nextflow pipeline for processing paired-end ATAC-seq data from *Daphnia magna*. It takes raw FASTQ files, an explicit sample sheet, and a matching gene annotation as input. It produces filtered alignment files, CPM-normalized bigWig tracks, deepTools signal profiles and quality-control plots, per-sample peak calls, and run-level reports.
+`dmagna-atac` is a configurable Nextflow pipeline for paired-end ATAC-seq. Species and assembly are selected through reference settings and matching FASTA, BWA-MEM2 index, annotation, mitochondrial contig, and effective genome size. The included VSC configuration describes the current *Daphnia magna* run; other species can use their own configuration without changing workflow code.
 
 Developed as a KU Leuven research-course project, the pipeline runs on Nextflow and Apptainer. It takes inspiration from [nf-core/atacseq](https://github.com/nf-core/atacseq) and is an independent implementation with a focused initial scope.
 
 ## Current pipeline
 
-The current implementation covers read processing through per-sample peak calling. Sample selection and metadata come from a CSV sample sheet, and the workflow supports a variable number of samples without changes to the code.
+Phase 1 processes reads through per-sample peaks and library QC. Phase 2 runs TOBIAS only after a human approves the matching Phase 1 manifest. The current sample selection and metadata continue to come from the existing CSV sample sheet.
 
 ```mermaid
 flowchart TD
@@ -22,7 +22,14 @@ flowchart TD
     G --> H["CPM bigWig coverage"]
     H --> I["deepTools · TSS and gene-body matrices, profiles and heatmaps"]
     G --> J["deepTools · plotFingerprint"]
+    G --> M["Prefilter MAPQ diagnostics"]
+    G --> N["Tn5-shifted fragments"]
+    G --> T["TSS enrichment and profiles"]
     I --> K["Per-sample peak calling · MACS3 BAMPE"]
+    K --> U["Fragment ladder and FRiP"]
+    T --> V["Library-QC overview"]
+    U --> V
+    V --> L
     C --> L["Aggregate QC reports · MultiQC"]
     D --> L
     E --> L
@@ -30,6 +37,8 @@ flowchart TD
     I --> L
     J --> K
     K --> L
+    L --> P["Phase 1 manifest + human approval"]
+    P --> Q["Phase 2 · TOBIAS footprinting"]
 ```
 
 | Stage | Current implementation |
@@ -38,10 +47,10 @@ flowchart TD
 | Lane handling | Combines read pairs sharing a `sample_id` before trimming, producing one analysis unit per sample. |
 | Read QC and trimming | Runs FastQC before and after Cutadapt. Removes adapters and discards pairs if either read is shorter than the minimum length, which defaults to 20 bp. Additional Cutadapt options can be supplied with `--extra_cutadapt`. |
 | Alignment | Aligns paired reads with BWA-MEM2 and produces sorted, indexed BAM files. |
-| BAM processing | Allows soft clipping; requires at least 50 aligned query bases per mate and NM edit distance at most 6 per mate by default. Removes duplicates, QC-failed reads, mitochondrial reads, unmapped or multi-mapped reads, fragments longer than 2 kb, interchromosomal pairs, and pairs outside FR orientation. Pair-level filters retain or discard both mates together. Blacklist filtering is not enabled. Produces indexed filtered BAMs, `flagstat`, overlapping and sequential filter tables, and prefilter diagnostic tables/plots. |
+| BAM processing | Allows soft clipping; requires at least 50 aligned query bases and NM edit distance at most 6 per mate by default. Removes duplicates, QC-failed reads, mitochondrial reads, unmapped or multi-mapped reads, pairs below the configured MAPQ threshold, fragments longer than 2 kb, interchromosomal pairs, and pairs outside FR orientation. Pair-level filters retain or discard both mates together. Blacklist filtering is not enabled. Produces indexed filtered BAMs, `flagstat`, overlapping and sequential filter tables, and prefilter diagnostic tables/plots. |
 | Coverage and deepTools | Creates CPM-normalized bigWigs from filtered BAMs. `computeMatrix`, `plotProfile`, and `plotHeatmap` summarize signal around gene TSSs and across gene bodies. `plotFingerprint` uses the indexed filtered BAMs. The deepTools stage completes before peak calling. |
 | Peak calling | Supports narrow, broad, or both MACS3 modes, plus weak, strong, or both significance levels. Narrow peaks use joint p/q filtering of shared candidates; broad retains separate p-value and q-value calls. |
-| Reporting | Aggregates QC reports with MultiQC and records software versions, validated inputs, filter metrics, and Nextflow execution reports. |
+| Reporting | Aggregates read and library QC with MultiQC and records software versions, validated inputs, reference checksums, filter metrics, and Nextflow execution reports. |
 
 MultiQC labels FastQC reports as `sample | raw/trimmed | R1/R2`, keeping both
 mates and both processing stages separate. Raw reports from multiple lanes
@@ -73,14 +82,16 @@ The required inputs are:
 | `--macs_genome_size` | Effective genome size used for peak calling. |
 | `--container` | Path to the Apptainer SIF image. |
 
-The sample sheet requires `sample_id`, `fastq_1`, and `fastq_2`. The optional `condition` and `replicate` columns carry experimental metadata; they do not currently trigger group comparisons or statistical testing.
+The sample sheet requires `sample_id`, `fastq_1`, `fastq_2`, `clone`, `treatment`, `replicate`, and `batch`. The four experimental metadata columns are recorded in the validated sample sheet, Phase 1 manifest, library-QC summary, and MultiQC table; they do not currently trigger group comparisons or statistical testing. Blank metadata values are allowed but reported as validation warnings until confirmed from the experimental record.
 
 ```csv
-sample_id,fastq_1,fastq_2,condition,replicate
-sample_A,/path/to/sample_A_L001_R1.fastq.gz,/path/to/sample_A_L001_R2.fastq.gz,fish,1
-sample_A,/path/to/sample_A_L002_R1.fastq.gz,/path/to/sample_A_L002_R2.fastq.gz,fish,1
-sample_B,/path/to/sample_B_L001_R1.fastq.gz,/path/to/sample_B_L001_R2.fastq.gz,control,1
+sample_id,fastq_1,fastq_2,clone,treatment,replicate,batch
+sample_A,/path/to/sample_A_L001_R1.fastq.gz,/path/to/sample_A_L001_R2.fastq.gz,clone_1,fish,1,batch_1
+sample_A,/path/to/sample_A_L002_R1.fastq.gz,/path/to/sample_A_L002_R2.fastq.gz,clone_1,fish,1,batch_1
+sample_B,/path/to/sample_B_L001_R1.fastq.gz,/path/to/sample_B_L001_R2.fastq.gz,clone_2,control,1,batch_1
 ```
+
+The clone and batch labels in this generic example are illustrative; use the values from the experiment record.
 
 Use the same `sample_id` for multiple lanes of one sample and a different ID for each biological replicate. Repeated rows must have consistent metadata. Only files explicitly listed in the sample sheet are processed. Use absolute FASTQ paths accessible on the compute nodes.
 
@@ -94,11 +105,13 @@ Results are written under `--outdir` (default: `results/`):
 | --- | --- |
 | `alignment/` | Sorted BAM files and indexes before filtering. |
 | `filtered_bam/` | Final filtered BAM files, indexes, `flagstat`, overlapping pair-filter metrics, sequential loss tables, record counts, and prefilter diagnostic TSV/PNG/PDF files. |
+| `fragments/` | Tn5-shifted, tabix-indexed fragment files exported from filtered BAMs. |
 | `bigwig/` | CPM-normalized bigWig coverage tracks, with a default 1 bp bin size. |
 | `deeptools/` | TSS and gene-body matrices, profiles, heatmaps, fingerprint plots, count tables, and the derived gene BED file. |
 | `peaks/` | Per-sample MACS3 outputs organized by morphology (`narrow`/`broad`), strength (`weak`/`strong`/`both`), and significance metric (`p`/`q`). |
-| `qc/` | Published raw and trimmed FastQC output, Cutadapt JSON reports, and the combined MultiQC report incorporating raw and trimmed-read QC. Trimmed FastQC HTML/ZIP reports are independently available under `qc/trimmed/<sample>/<sample>.trimmed_fastqc/`. |
-| `pipeline_info/` | Validated sample sheet, input-file manifest, validation report, software versions, and Nextflow execution report, timeline, trace, and DAG. |
+| `qc/` | Raw/trimmed FastQC, filtering and fragment reports, a per-sample library-QC overview, and the combined MultiQC report. |
+| `phase2/tobias/` | Per-sample corrected signal tracks and motif-centered footprint plots; produced only after Phase 1 approval. |
+| `pipeline_info/` | Validated sample sheet, reference manifest, Phase 1 run manifest and approval template, software versions, and Nextflow execution reports. |
 
 The filtered BAMs, signal tracks, deepTools plots, and per-sample peak files provide the starting point for downstream analyses.
 
@@ -108,17 +121,74 @@ Use `--min_aligned_length 50` and `--max_nm 6` to configure filtering. `--max_nm
 
 The filtering process explicitly stages the repository's `bin/filter_paired_alignments.py` as a Nextflow file input and executes that staged version using the container's Python, pysam and matplotlib. Script edits are tracked as task inputs and do not require rebuilding the SIF. Existing SIF contents are unchanged.
 
+The sample-sheet validator is also staged from the repository as a Nextflow input and run with the container's Python, so its metadata rules update without rebuilding the SIF.
+
 For each sample, `filtered_bam/` includes:
 
 - `<sample>.filter_metrics.tsv`: overlapping failure counts for complete primary pairs; a pair may appear under several causes, so causes cannot be summed. `pairs_failed_soft_clipped` is replaced by aligned-length and CIGAR failures; missing NM and excessive NM have separate counts.
-- `<sample>.filter_steps.tsv`: first-failure attribution, in this order: incomplete/ambiguous primary mates, unmapped, duplicate, QC fail, multi-mapped, missing NM, NM above limit, missing/invalid CIGAR, short aligned length, insert size, different chromosomes, non-FR orientation, mitochondrial. Applied steps include zero counts; blacklist has status `not_applied` and `NA` removal values. Each applied row satisfies input = removed + remaining, and initial = all sequential removals + final retained.
+- `<sample>.filter_steps.tsv`: first-failure attribution, in this order: incomplete/ambiguous primary mates, unmapped, duplicate, QC fail, multi-mapped, MAPQ unavailable, below selected MAPQ, missing NM, NM above limit, missing/invalid CIGAR, short aligned length, insert size, different chromosomes, non-FR orientation, mitochondrial. Applied steps include zero counts; blacklist has status `not_applied` and `NA` removal values. Each applied row satisfies input = removed + remaining, and initial = all sequential removals + final retained.
 - `<sample>.filter_records.tsv`: alignment-record counts for all input records and discarded non-primary records, plus a separately labelled count of query-name groups without primary records. Secondary/supplementary records are discarded without rejecting otherwise valid primary mates.
 - `<sample>.prefilter.summary.tsv` and `.counts.tsv`: mapped primary reads before pair filtering, including duplicates and primary reads from incomplete groups; R1/R2 count separately. Summary rows include clipping presence, missing/invalid CIGAR, NM available/missing, and strict NM `>2`, `>3`, `>4`, `>5`, `>6` counts. Exact frequency tables include zero clipping and lengths. All percentages explicitly use total mapped primary reads as denominator; missing NM is absent from the NM histogram. Empty denominators yield 0%.
-- `<sample>.prefilter.png` and `.pdf`: grayscale read length, aligned query length, clipped-base and NM distributions, using the same denominator as the tables. Empty distributions are labelled.
+- `<sample>.prefilter.png` and `.pdf`: read length, aligned query length, clipped-base, NM and MAPQ distributions, plus expected retention over MAPQ thresholds among otherwise-retainable pairs with available MAPQ. MAPQ 255 is labelled unavailable and shown separately. Exact counts and the threshold sweep are also written to TSV; MAPQ 30 is diagnostic and is not the default.
+
+The default remains `--min_mapq 1`. Review the per-sample MAPQ distributions and sensitivity table before choosing another threshold; the workflow does not assume a human/mouse cutoff transfers to other organisms.
 
 `pairs_seen` and the initial sequential count mean query-name groups containing at least one primary record. Malformed/incomplete groups are counted once at the first step; subsequent rows operate on complete primary pairs. Groups containing only non-primary records do not enter the pair totals. Input must be query-name grouped, as provided by `samtools collate` in the workflow. Diagnostics are collected in the same pass after duplicate marking, before any pair filter. Missing CIGAR, unsupported CIGAR operations, nonpositive operation lengths, or a mismatch with a present query sequence's length are counted as unavailable/invalid for length histograms and fail pair filtering. Clipping presence is counted from any available `S` operation even if the CIGAR is otherwise invalid.
 
 `--bigwig_bin_size 1` sets coverage resolution and also the shared deepTools matrix bin size. CPM normalization is retained, without smoothing. This does not change MACS3 peak parameters or guarantee higher signal at every position.
+
+### Automatic filtering and fragment QC reports
+
+Every run publishes filtering, fragment, and library QC reports under `results/qc/` (or the selected `--outdir`). Report scripts are staged from the repository, and samples are discovered from the validated sample sheet rather than a fixed list. Existing standalone review scripts and historical reports are preserved.
+
+- `filtering/filtering_summary.pdf`: two English tables, showing pairs remaining and pairs removed at each sequential filtering step. The corresponding images are `sequential_filtering.png` and `pairs_removed.png`. More than six samples are split into groups of six across additional pages/images.
+- `filtering/remaining_pairs.tsv`, `removed_pairs.tsv`, and `filter_steps.tsv`: the displayed counts and original per-sample step records. `report_metadata.json` records source paths and run settings. Counts are checked against each sample's filtering metrics before plotting. Unapplied filters show `N/A`; an empty input has an undefined retention percentage, also shown as `N/A`. Input pairs mean query-name groups with at least one primary record entering BAM filtering, not raw FASTQ pairs.
+- `fragment_qc/filtered_bam_qc.png` and `.pdf`: a four-panel report with fragment lengths, FRiP, sample correlations, and PCA. `fragment_length_counts.tsv`, `bam_quality_summary.tsv`, `union_strong_peaks.bed`, `union_strong_fragment_counts.tsv`, `peak_count_correlations.tsv`, and `pca_coordinates.tsv` preserve the underlying data. `analysis_metadata.json` records definitions, unavailable panels, peak thresholds, and Python library versions.
+
+The fragment report scans filtered BAMs sequentially, counting one primary read1 per same-reference pair using the outer fragment span defined by TLEN, without a Tn5 shift. Counts must agree with `pairs_retained` and BAM records must equal twice that number. Length curves display 1-1000 bp; their denominator includes all retained fragments through the pipeline's 2000-bp limit.
+
+When strong narrow peaks are requested (`--peak_mode narrow` or `both`, and `--peak_strength strong` or `both`), their merged union across all samples defines common QC regions. FRiP counts each overlapping fragment once, divided by all retained fragments. The peak matrix counts each fragment once per region overlapped, so a fragment spanning separate regions can contribute to more than one matrix row. Correlation uses `log2(1 + fragment CPM)` with total retained fragments as the CPM denominator. PCA uses the same matrix, centered per region across samples, without variance scaling. This union supports descriptive QC; it is not a reproducibility-filtered consensus or differential accessibility analysis.
+
+Broad-only or weak-only runs still produce the four-panel file with a length panel and explanatory placeholders for the peak-dependent panels. Empty unions, zero-fragment samples, constant profiles, and single-sample PCA are explicitly handled with `N/A` values or explanatory placeholders. Requested but missing peak files and inconsistent BAM/metric counts fail the report rather than silently changing the inputs. Filtering tables run after BAM filtering; the fragment report waits for peak calling. These are standalone pipeline outputs, not new MultiQC modules.
+
+The scripts require NumPy, Matplotlib, and pysam. These dependencies are declared in `environment.yml`; rebuild the Apptainer image if an existing image does not contain them.
+
+Run the regression suite with `python -m unittest discover -s tests -v` in the pipeline environment. To also execute the report processes in Nextflow with synthetic BAMs, set `ATAC_NEXTFLOW_JAR` to a local Nextflow JAR and optionally `ATAC_JAVA` to a compatible Java executable before running that command. This checks actual staging and publication for multiple samples, one sample, broad-only peaks, and weak-only peaks using `tests/report_smoke.nf`.
+
+### Library QC overview and TSS scores
+
+`qc/library_qc/library_qc_overview.png` and `.pdf` contain six panels: mitochondrial mapped-pair percentage before pair filtering, fragment length ladder, duplicate fraction, TSS enrichment scores, normalized TSS insertion profiles, and FRiP in the common strong narrow peak union. Sample order and colors are consistent throughout. A numeric table accompanies the panels, and `library_qc_summary.tsv` contains all samples, counts, denominators, scores, clone/treatment/replicate/batch metadata, fragment medians, fractions below 100 bp, and availability/status columns. The image table shows up to 12 samples; the TSV and plots contain all samples.
+
+`sample_similarity.png` and `.pdf` separately show correlation and PCA, reusing the fragment report's matrices and coordinates without recounting BAMs. The existing four-panel fragment report remains available for compatibility. The Phase 1 overview has no TF-footprint panel; TOBIAS runs in Phase 2 after approval.
+
+Mitochondrial percentage is `100 * prefilter_mitochondrial_pairs / prefilter_complete_mapped_pairs`. The filter counts complete primary read1/read2 groups with both records mapped, before any pair filters and after duplicate marking. A pair enters the numerator if either mapped record is mitochondrial. Duplicates, low-quality mappings, and interchromosomal pairs are included; nonprimary, incomplete/ambiguous and any-unmapped pairs are excluded. This is a mapped-pair metric, not a percentage of all sequenced fragments. It is distinct from the order-dependent loss at the final mitochondrial removal step. The counters are added to each sample's existing `filter_metrics.tsv`; retained BAM selection is unchanged. Older metrics lacking the counters show `N/A`, with an explicit request to rerun filtering, rather than a substitute denominator. Zero mapped pairs also yield `N/A`.
+
+`PREPARE_TSS_REGIONS` uses the matching annotation and the existing gene/transcript fallback logic to prepare one shared nuclear TSS set in `qc/tss_regions/`. A plus-strand TSS is the zero-based gene start; a minus-strand TSS is gene end minus one. Identical chromosome/position/strand sites are counted once. Mitochondrial sites and sites lacking a complete flanking window are excluded and counted in `regions_metadata.json`. Mismatched annotation coordinates, missing mitochondrial contigs, no eligible sites, or inconsistent sample reference lengths fail explicitly.
+
+`TSS_QC` reads indexed, unchanged filtered BAMs. Each primary alignment contributes a cut coordinate at `reference_start + 4` on the forward strand or `reference_end - 5` on the reverse strand, where `reference_end` is exclusive. Both mates contribute. Insertions are oriented by TSS strand and aggregated over the common sites. The configurable shift is applied for TSS profiles and to the separately exported `fragments/*.fragments.tsv.gz`; fragment QC length curves, FRiP, peak calling, coverage files and saved BAMs remain unshifted.
+
+The **project-defined TSS enrichment score** is the mean insertion count across the center window divided by the mean count across both outer background windows of the aggregate profile. Defaults are:
+
+| Parameter | Default | Definition |
+| --- | --- | --- |
+| `--tss_flank` | 2000 | Inclusive TSS window from -2000 through +2000 bp |
+| `--tss_background_width` | 100 | Outermost 100 positions at each end: -2000..-1901 and +1901..+2000 bp |
+| `--tss_center_half_width` | 50 | Inclusive center from -50 through +50 bp (101 positions) |
+| `--tss_plot_smoothing` | 11 | Odd-width moving average for displayed curves only, with edge padding |
+
+Scores use unsmoothed counts and no pseudocount. Zero background makes the enrichment undefined (`N/A`), even if center insertions exist. These scores are not labeled ENCODE-equivalent, and no human/mouse pass thresholds are imposed. `qc/tss/<sample>.tss_qc/` stores raw and normalized per-base profiles, background/center values, region counts, definitions and software versions. The overview also exports combined unsmoothed `tss_profiles.tsv` and an `analysis_metadata.json`. The TSS processes can run after filtering; the final overview waits for peak-derived FRiP. If strong narrow peaks are not requested or are empty, other panels remain available and FRiP is explicitly unavailable. `tests/library_qc_smoke.nf` verifies this workflow with synthetic indexed BAMs and a common annotation when Nextflow integration tests are enabled.
+
+### Two-phase execution and TOBIAS
+
+Phase 1 is the default (`--phase qc`). It produces library-level QC and MultiQC, then writes `pipeline_info/phase1_manifest.json` and `pipeline_info/phase1_approval.template.json`. The run ID fingerprints the normalized sample sheet, reference and annotation checksums, software-version record, MultiQC report, pipeline version, and QC/peak parameters.
+
+After reviewing the QC, copy the approval template to a new JSON file, set `approved` to `true`, and enter `reviewer` and `approved_on`. Run the workflow again with `--phase analysis`, the same sample sheet, reference, parameters, output directory and work directory, `-resume`, and `--qc_approval <approved-json>`. The approval gate checks the generated run ID before starting TOBIAS. Phase 2 also requires a species-relevant motif file through `--footprint_motifs`; it produces per-library footprint results and per-motif plots comparing all samples under `phase2/tobias/comparison/`.
+
+TOBIAS uses the common strong-narrow-peak union generated for descriptive FRiP QC. That union is not a replicate-supported consensus. The sample sheet records clone, treatment, replicate, and batch, while group-aware consensus peaks, peak-count modeling, and differential accessibility remain deferred until the experimental values and statistical design are confirmed.
+
+### Species and reference configuration
+
+Use `conf/species/dmagna.config` for the current assembly or copy `conf/species/template.config` and set the species, assembly, mitochondrial contig, effective genome size, FASTA, matching annotation, and BWA-MEM2 index directory. Reference validation checks FASTA/annotation sequence compatibility, coordinate bounds, the mitochondrial sequence, and expected index files, then records checksums in `pipeline_info/reference_manifest.json`. Use `-c <species-config>` with Nextflow; the VSC launcher accepts the selected path through `SPECIES_CONFIG` and supports Phase 2 with `PHASE=analysis`, `QC_APPROVAL`, and `FOOTPRINT_MOTIFS`.
 
 ### Peak-calling settings
 
@@ -147,7 +217,7 @@ See the [VSC execution guide](docs/vsc-run.md) for setup and submission details.
 
 ## Project reference configuration
 
-The project uses the following *D. magna* reference settings, recorded in the existing project documentation:
+The included *D. magna* configuration uses the following reference settings; other species and assemblies can provide their own values:
 
 | Field | Value |
 | --- | --- |
@@ -161,18 +231,17 @@ The project uses the following *D. magna* reference settings, recorded in the ex
 
 The project defines the effective genome size as the number of non-`N` nuclear bases after excluding the mitochondrial sequence. Reference files, metadata, and generated indexes are maintained in the VSC data area.
 
-## Planned additions
+## Deferred group analysis
 
-Future development may extend the current per-sample workflow toward comparisons between experimental conditions. The following features are planned and are not implemented in the current pipeline:
+These features depend on confirmed experimental metadata and replicate design, so they are intentionally not part of the current implementation:
 
 | Planned feature | Purpose |
 | --- | --- |
-| Additional ATAC-seq-specific QC | Add fragment-length distributions, TSS enrichment scores, and fraction of reads in peaks (FRiP). |
-| Replicate assessment and consensus peaks | Evaluate agreement between replicates and construct a shared set of regions for comparisons across samples. |
-| Peak quantification and differential accessibility | Build a fragment-count matrix over consensus regions and compare conditions using a confirmed replicate structure and statistical design. |
+| Replicate assessment and consensus peaks | Evaluate replicate agreement and construct a group-aware shared set of regions. |
+| Peak quantification and differential accessibility | Build a fragment-count matrix and compare conditions using a confirmed replicate structure and statistical design. |
 | Peak annotation | Associate accessible regions with genes and genomic features using annotations matched to the reference assembly. |
 
-Development priorities will be refined after reviewing the VSC run results and sample quality. Group-level analyses will require confirmed experimental metadata and an appropriate replicate design.
+The current strong-narrow-peak union supports descriptive FRiP and TOBIAS QC only; it is not labeled as a biological consensus.
 
 ## Repository structure
 
@@ -181,9 +250,12 @@ main.nf                         Nextflow workflow
 nextflow.config                 process resources and VSC execution profile
 nextflow_schema.json            parameter schema
 environment.yml                 pinned software environment
+environment-tobias.yml          isolated TOBIAS environment
 containers/dmagna-atac.def      Apptainer image definition
 bin/validate_samplesheet.py     input validation and normalization
 bin/filter_paired_alignments.py  pair-aware ATAC-seq alignment filtering
+bin/validate_reference.py        reference and index compatibility checks
+bin/make_phase1_manifest.py      Phase 1 provenance and approval template
 bin/make_deeptools_regions.py    gene-level BED generation for deepTools
 examples/                       sample-sheet examples
 docs/pipeline-design.md         workflow design and scope

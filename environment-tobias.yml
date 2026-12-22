@@ -1,0 +1,8 @@
+name: dmagna-atac-tobias
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.12
+  - tobias=0.17.5
+  - samtools=1.20

@@ -1,15 +1,39 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "dmagna_atac parameters",
+  "title": "Configurable ATAC-seq pipeline parameters",
   "type": "object",
   "properties": {
     "samplesheet": {
       "type": "string",
-      "description": "CSV sample sheet containing paired-end FASTQ paths"
+      "description": "CSV sample sheet with paired-end FASTQ paths and clone, treatment, replicate, and batch metadata columns"
+    },
+    "phase": {
+      "type": "string",
+      "enum": ["qc", "analysis"],
+      "default": "qc",
+      "description": "Run Phase 1 library QC, or require a matching Phase 1 approval before Phase 2 TOBIAS footprinting"
+    },
+    "qc_approval": {
+      "type": ["string", "null"],
+      "description": "Phase 1 approval JSON copied from the generated template; required for --phase analysis"
+    },
+    "footprint_motifs": {
+      "type": ["string", "null"],
+      "description": "Species-relevant JASPAR or MEME motif file; required for Phase 2 TOBIAS footprinting"
+    },
+    "species_name": {
+      "type": "string",
+      "default": "unspecified",
+      "description": "Species label recorded in run metadata; reference-dependent parameters must match this species"
+    },
+    "genome_name": {
+      "type": "string",
+      "default": "unspecified",
+      "description": "Assembly name or accession recorded in run metadata"
     },
     "reference_fasta": {
       "type": "string",
-      "description": "Fixed D. magna reference FASTA"
+      "description": "Reference genome FASTA for the selected species and assembly"
     },
     "bwa_index_dir": {
       "type": "string",
@@ -52,11 +76,36 @@
       "default": 50,
       "description": "Minimum aligned query length per mate: M+I+=+X, excluding soft/hard clips, deletions and skips"
     },
+    "min_mapq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 254,
+      "default": 1,
+      "description": "Minimum MAPQ required for both mates; default remains 1 until species-specific diagnostics support another value"
+    },
     "max_nm": {
       "type": "integer",
       "minimum": 0,
       "default": 6,
       "description": "Maximum NM edit distance per mate, including substitutions and inserted/deleted bases; missing NM fails"
+    },
+    "max_insert_size": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 2000,
+      "description": "Maximum absolute template length retained per pair"
+    },
+    "tn5_shift_plus": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 4,
+      "description": "Bases added to forward-strand fragment starts for Tn5-adjusted fragment output and TSS diagnostics"
+    },
+    "tn5_shift_minus": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 5,
+      "description": "Bases subtracted from reverse-strand fragment ends for Tn5-adjusted fragment output and TSS diagnostics"
     },
     "fingerprint_bins": {
       "type": "integer",
@@ -103,6 +152,30 @@
       "exclusiveMaximum": 1,
       "default": 0.05,
       "description": "Strong q-value cutoff; joint p/q filter for narrow peaks, internal strong cutoff for broad q calls"
+    },
+    "tss_flank": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 2000,
+      "description": "Bases on each side of each shared nuclear TSS; only full windows are used"
+    },
+    "tss_background_width": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 100,
+      "description": "Number of outermost bases at each end of the TSS window used as background"
+    },
+    "tss_center_half_width": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 50,
+      "description": "Inclusive center half-width for the project-defined TSS enrichment score"
+    },
+    "tss_plot_smoothing": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 11,
+      "description": "Positive odd moving-average width for the displayed TSS curves only; scores use unsmoothed counts"
     },
     "slurm_partition": {
       "type": ["string", "null"],

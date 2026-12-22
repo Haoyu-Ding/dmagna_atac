@@ -3,6 +3,7 @@ From: mambaorg/micromamba:1.5.8
 
 %files
     environment.yml /opt/dmagna-atac/environment.yml
+    environment-tobias.yml /opt/dmagna-atac/environment-tobias.yml
     bin/validate_samplesheet.py /opt/dmagna-atac/bin/validate_samplesheet.py
     bin/filter_paired_alignments.py /opt/dmagna-atac/bin/filter_paired_alignments.py
     bin/make_deeptools_regions.py /opt/dmagna-atac/bin/make_deeptools_regions.py
@@ -12,23 +13,24 @@ From: mambaorg/micromamba:1.5.8
     mkdir -p /opt/dmagna-atac/bin
     test -s /opt/dmagna-atac/environment.yml
     micromamba install --yes --name base --file /opt/dmagna-atac/environment.yml
+    micromamba create --yes --prefix /opt/tobias --file /opt/dmagna-atac/environment-tobias.yml
     micromamba clean --all --yes
     chmod 0755 /opt/dmagna-atac/bin/validate_samplesheet.py
     chmod 0755 /opt/dmagna-atac/bin/filter_paired_alignments.py
     chmod 0755 /opt/dmagna-atac/bin/make_deeptools_regions.py
-    rm -f /opt/dmagna-atac/environment.yml
+    rm -f /opt/dmagna-atac/environment.yml /opt/dmagna-atac/environment-tobias.yml
 
 %environment
     export MAMBA_ROOT_PREFIX=/opt/conda
-    export PATH=/opt/conda/bin:/opt/dmagna-atac/bin:$PATH
+    export PATH=/opt/conda/bin:/opt/dmagna-atac/bin:/opt/tobias/bin:$PATH
 
 %labels
     Author Haoyu Ding
     Project dmagna_atac
-    Version 0.4.0
+    Version 0.5.0
 
 %test
-    export PATH=/opt/conda/bin:/opt/dmagna-atac/bin:$PATH
+    export PATH=/opt/conda/bin:/opt/dmagna-atac/bin:/opt/tobias/bin:$PATH
     python --version
     fastqc --version
     cutadapt --version
@@ -42,6 +44,7 @@ From: mambaorg/micromamba:1.5.8
     python /opt/dmagna-atac/bin/validate_samplesheet.py --help
     python /opt/dmagna-atac/bin/filter_paired_alignments.py --help
     python /opt/dmagna-atac/bin/make_deeptools_regions.py --help
+    /opt/tobias/bin/TOBIAS --help >/dev/null
 
 %runscript
     exec "$@"

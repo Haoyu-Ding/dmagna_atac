@@ -203,6 +203,26 @@ class BamIntegrationTests(unittest.TestCase):
                     self.assertEqual(float(row["pct_of_mapped_primary_reads"]), 0)
                 self.assertTrue((directory / "sample.prefilter.png").exists())
 
+    def test_prefilter_mitochondrial_pairs_include_duplicates_but_exclude_unmapped_and_incomplete(self):
+        nuclear = make_pair("a_nuclear")
+        duplicate = make_pair("b_duplicate")
+        mitochondrial = make_pair("c_mitochondrial")
+        for read in duplicate + mitochondrial:
+            read.is_duplicate = True
+        for read in mitochondrial:
+            read.reference_id = read.next_reference_id = 1
+        unmapped = make_pair("d_unmapped")
+        unmapped[0].is_unmapped = True
+        orphan = make_pair("e_orphan")[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.run_filter(nuclear + duplicate + mitochondrial + unmapped + [orphan], directory)
+            metrics = {row["metric"]: int(row["value"]) for row in table(directory / "overlap.tsv")}
+            self.assertEqual(metrics["prefilter_complete_mapped_pairs"], 3)
+            self.assertEqual(metrics["prefilter_mitochondrial_pairs"], 1)
+            mitochondrial_step = next(row for row in table(directory / "steps.tsv") if row["step"] == "mitochondrial")
+            self.assertEqual(mitochondrial_step["removed_pairs"], "0")
+
     def test_nm_four_removes_both_mates_and_missing_cigar_is_counted(self):
         records = make_pair("a_pass", nm1=4) + make_pair("b_fail", nm2=5) + make_pair("c_cigar", cigar1=None)
         with tempfile.TemporaryDirectory() as temporary:

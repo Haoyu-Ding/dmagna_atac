@@ -13,7 +13,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 
 REQUIRED_COLUMNS = ("sample_id", "fastq_1", "fastq_2")
-OPTIONAL_COLUMNS = ("condition", "replicate")
+METADATA_COLUMNS = ("clone", "treatment", "replicate", "batch")
 FASTQ_SUFFIXES = (".fastq.gz", ".fq.gz")
 SAMPLE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 READ_TOKEN_PATTERN = re.compile(r"(?:^|[_\-.])R([12])(?=$|[_\-.])", re.IGNORECASE)
@@ -85,6 +85,7 @@ def validate_samplesheet(input_path: Path) -> ValidationResult:
             errors.append("sample sheet contains duplicate column names")
 
         missing = [column for column in REQUIRED_COLUMNS if column not in header]
+        missing.extend(column for column in METADATA_COLUMNS if column not in header)
         if missing:
             errors.append("missing required column(s): " + ", ".join(missing))
             return ValidationResult([], warnings, errors)
@@ -92,7 +93,7 @@ def validate_samplesheet(input_path: Path) -> ValidationResult:
         unknown = [
             column
             for column in header
-            if column not in REQUIRED_COLUMNS and column not in OPTIONAL_COLUMNS
+            if column not in REQUIRED_COLUMNS and column not in METADATA_COLUMNS
         ]
         if unknown:
             warnings.append(
@@ -100,7 +101,8 @@ def validate_samplesheet(input_path: Path) -> ValidationResult:
                 + ", ".join(unknown)
             )
 
-        metadata_by_sample: Dict[str, Tuple[str, str, int]] = {}
+        metadata_by_sample: Dict[str, Tuple[Tuple[str, ...], int]] = {}
+        missing_metadata_by_sample: Dict[str, List[str]] = {}
         sample_pairs = defaultdict(set)
         sample_r1_to_r2 = defaultdict(dict)
         sample_r2_to_r1 = defaultdict(dict)
@@ -116,8 +118,8 @@ def validate_samplesheet(input_path: Path) -> ValidationResult:
             sample_id = _clean(raw_row.get("sample_id"))
             fastq_1_value = _clean(raw_row.get("fastq_1"))
             fastq_2_value = _clean(raw_row.get("fastq_2"))
-            condition = _clean(raw_row.get("condition"))
-            replicate = _clean(raw_row.get("replicate"))
+            metadata = tuple(_clean(raw_row.get(column)) for column in METADATA_COLUMNS)
+            metadata_values = dict(zip(METADATA_COLUMNS, metadata))
 
             row_errors: List[str] = []
             if not sample_id:
@@ -185,23 +187,29 @@ def validate_samplesheet(input_path: Path) -> ValidationResult:
                 else:
                     used_files[path] = (line_number, sample_id, role)
 
-            metadata = (condition, replicate)
             previous_metadata = metadata_by_sample.get(sample_id)
-            if previous_metadata is not None and previous_metadata[:2] != metadata:
+            if previous_metadata is not None and previous_metadata[0] != metadata:
                 errors.append(
                     f"line {line_number}: repeated sample_id {sample_id} has inconsistent "
-                    f"condition/replicate metadata (first seen on line {previous_metadata[2]})"
+                    f"clone/treatment/replicate/batch metadata (first seen on line {previous_metadata[1]})"
                 )
             else:
-                metadata_by_sample.setdefault(sample_id, (condition, replicate, line_number))
+                metadata_by_sample.setdefault(sample_id, (metadata, line_number))
+            missing_fields = [column for column, value in metadata_values.items() if not value]
+            if missing_fields:
+                missing_metadata_by_sample.setdefault(sample_id, missing_fields)
 
             normalized_row = {column: _clean(raw_row.get(column)) for column in header}
             normalized_row["sample_id"] = sample_id
             normalized_row["fastq_1"] = str(fastq_1)
             normalized_row["fastq_2"] = str(fastq_2)
-            normalized_row["condition"] = condition if "condition" in header else ""
-            normalized_row["replicate"] = replicate if "replicate" in header else ""
+            normalized_row.update(metadata_values)
             rows.append(normalized_row)
+
+        warnings.extend(
+            f"sample_id {sample_id} has blank metadata value(s): {', '.join(columns)}"
+            for sample_id, columns in missing_metadata_by_sample.items()
+        )
 
     if not rows:
         errors.append("no valid sample rows remain after validation")
@@ -232,7 +240,7 @@ def _write_outputs(
     lane_numbers = defaultdict(int)
     with input_files_output.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
-        writer.writerow(["sample_id", "lane", "fastq_1", "fastq_2", "condition", "replicate"])
+        writer.writerow(["sample_id", "lane", "fastq_1", "fastq_2", *METADATA_COLUMNS])
         for row in result.rows:
             lane_numbers[row["sample_id"]] += 1
             writer.writerow(
@@ -241,8 +249,7 @@ def _write_outputs(
                     lane_numbers[row["sample_id"]],
                     row["fastq_1"],
                     row["fastq_2"],
-                    row.get("condition", ""),
-                    row.get("replicate", ""),
+                    *(row.get(column, "") for column in METADATA_COLUMNS),
                 ]
             )
 
