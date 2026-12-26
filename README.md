@@ -9,7 +9,7 @@ Developed as a KU Leuven research-course project, the pipeline runs on Nextflow 
 
 ## Current pipeline
 
-Phase 1 processes reads through per-sample peaks and library QC. Phase 2 runs TOBIAS only after a human approves the matching Phase 1 manifest. The current sample selection and metadata continue to come from the existing CSV sample sheet.
+Phase 1 processes reads through per-sample peaks and library QC. After approval, Phase 2 builds treatment-level reproducible peaks, a consensus, merged BAMs and TOBIAS signals. Phase 3 validates those outputs and runs replicate-aware differential peaks and TOBIAS BINDetect. See [the three-phase guide](docs/three-phase.md) for commands, definitions and outputs.
 
 ```mermaid
 flowchart TD
@@ -38,7 +38,8 @@ flowchart TD
     J --> K
     K --> L
     L --> P["Phase 1 manifest + human approval"]
-    P --> Q["Phase 2 · TOBIAS footprinting"]
+    P --> Q["Phase 2 · treatment consensus and TOBIAS signals"]
+    Q --> R["Phase 3 · DESeq2 and TOBIAS BINDetect"]
 ```
 
 | Stage | Current implementation |
@@ -82,7 +83,7 @@ The required inputs are:
 | `--macs_genome_size` | Effective genome size used for peak calling. |
 | `--container` | Path to the Apptainer SIF image. |
 
-The sample sheet requires `sample_id`, `fastq_1`, `fastq_2`, `clone`, `treatment`, `replicate`, and `batch`. The four experimental metadata columns are recorded in the validated sample sheet, Phase 1 manifest, library-QC summary, and MultiQC table; they do not currently trigger group comparisons or statistical testing. Blank metadata values are allowed but reported as validation warnings until confirmed from the experimental record.
+The sample sheet requires `sample_id`, `fastq_1`, `fastq_2`, `clone`, `treatment`, `replicate`, and `batch`. Experimental metadata are recorded in the validated sample sheet, Phase 1 manifest, library-QC summary, and MultiQC table. Phase 1 allows blank metadata with validation warnings; later phases require treatment and biological replicate labels. Phase 2 groups by treatment, and Phase 3 uses the configured treatment contrast and optional clone/batch covariates.
 
 ```csv
 sample_id,fastq_1,fastq_2,clone,treatment,replicate,batch
@@ -180,15 +181,19 @@ Scores use unsmoothed counts and no pseudocount. Zero background makes the enric
 
 ### Two-phase execution and TOBIAS
 
-Phase 1 is the default (`--phase qc`). It produces library-level QC and MultiQC, then writes `pipeline_info/phase1_manifest.json` and `pipeline_info/phase1_approval.template.json`. The run ID fingerprints the normalized sample sheet, reference and annotation checksums, software-version record, MultiQC report, pipeline version, and QC/peak parameters.
+Phase 1 is the default (`--phase qc`). It produces the existing sample QC and MultiQC reports, then writes `pipeline_info/phase1_manifest.json` and an approval template. The manifest fingerprints the reference, settings, sample metadata, and published BAM/index/narrowPeak artifacts. Review QC and fill in `approved`, `reviewer`, and `approved_on` in a copy of the template, retaining its run ID and manifest checksum.
 
-After reviewing the QC, copy the approval template to a new JSON file, set `approved` to `true`, and enter `reviewer` and `approved_on`. Run the workflow again with `--phase analysis`, the same sample sheet, reference, parameters, output directory and work directory, `-resume`, and `--qc_approval <approved-json>`. The approval gate checks the generated run ID before starting TOBIAS. Phase 2 also requires a species-relevant motif file through `--footprint_motifs`; it produces per-library footprint results and per-motif plots comparing all samples under `phase2/tobias/comparison/`.
+`--phase signals` imports that manifest with `--qc_approval`, checks the approved files, and constructs reproducible peaks by `treatment` with configurable `--minimum_replicate_support 2` and `--consensus_peak_set strong`. Support counts distinct biological `(clone, replicate)` units, merging overlapping rows within each replicate first. Only regions meeting basewise support are retained. Treatment peak sets are merged into `phase2/peaks/consensus_peaks.bed`. Each treatment's standard filtered BAMs are merged, sorted and indexed, then used once for TOBIAS ATACorrect and ScoreBigwig. `phase2/phase2_manifest.json` records provenance and output checksums. The previous `--phase analysis` aliases `signals`.
 
-TOBIAS uses the common strong-narrow-peak union generated for descriptive FRiP QC. That union is not a replicate-supported consensus. The sample sheet records clone, treatment, replicate, and batch, while group-aware consensus peaks, peak-count modeling, and differential accessibility remain deferred until the experimental values and statistical design are confirmed.
+`--phase differential` validates the Phase 2 manifest, counts fragments from the original replicate BAMs on the consensus, and runs DESeq2 plus TOBIAS BINDetect. Set `--differential_control` and `--differential_treated` to the exact treatment labels (defaults Control/Treated). The default design is `treatment`; configure clone/batch covariates explicitly with `--differential_design 'clone + treatment'` or another supported full-rank design. BINDetect uses treatment footprint-score bigWigs with matching sorted condition names. Tables, figures, motif-specific bound/unbound sites and `phase3_manifest.json` are published under `phase3/`.
+
+`params.motif_database` defaults to `null`. QC and Phase 2 signals can run before the motif database is transferred. For Phase 3, supply its actual path with `--motif_database`, or use the database recorded in Phase 2. Path, species, optional version and checksum are recorded at run level. No Globus or VSC destination is assumed. `--footprint_motifs` remains a fallback alias.
+
+The descriptive strong-peak union remains available for QC FRiP/correlation/PCA; later phases use the separate reproducibility-filtered consensus. Later phases import manifests and do not rerun FASTQ processing. Old Phase 1 manifests without artifact inventories require a Phase 1 rerun and a new QC review. Full commands, biological-replicate definitions, statistical settings and migration details are in [docs/three-phase.md](docs/three-phase.md); [conf/analysis.example.config](conf/analysis.example.config) contains an example parameter configuration.
 
 ### Species and reference configuration
 
-Use `conf/species/dmagna.config` for the current assembly or copy `conf/species/template.config` and set the species, assembly, mitochondrial contig, effective genome size, FASTA, matching annotation, and BWA-MEM2 index directory. Reference validation checks FASTA/annotation sequence compatibility, coordinate bounds, the mitochondrial sequence, and expected index files, then records checksums in `pipeline_info/reference_manifest.json`. Use `-c <species-config>` with Nextflow; the VSC launcher accepts the selected path through `SPECIES_CONFIG` and supports Phase 2 with `PHASE=analysis`, `QC_APPROVAL`, and `FOOTPRINT_MOTIFS`.
+Use `conf/species/dmagna.config` for the current assembly or copy `conf/species/template.config` and configure the species, assembly, mitochondrial contig, effective genome size, FASTA, matching annotation, and BWA-MEM2 index directory. Reference validation records contig lengths and checksums in `pipeline_info/reference_manifest.json`. No human chromosome names are assumed. The VSC launcher accepts `SPECIES_CONFIG`, `PHASE=qc|signals|differential`, manifest paths, approvals, and the optional `MOTIF_DATABASE`; see the three-phase guide for all environment variables. Build the updated 0.6.0 container for TOBIAS and DESeq2 support.
 
 ### Peak-calling settings
 
@@ -241,7 +246,7 @@ These features depend on confirmed experimental metadata and replicate design, s
 | Peak quantification and differential accessibility | Build a fragment-count matrix and compare conditions using a confirmed replicate structure and statistical design. |
 | Peak annotation | Associate accessible regions with genes and genomic features using annotations matched to the reference assembly. |
 
-The current strong-narrow-peak union supports descriptive FRiP and TOBIAS QC only; it is not labeled as a biological consensus.
+The Phase 1 strong-narrow-peak union supports descriptive QC. Phase 2 separately constructs the replicate-supported treatment consensus used for TOBIAS and differential analysis.
 
 ## Repository structure
 

@@ -17,7 +17,7 @@ def file_sha256(path):
 
 
 def make_manifest(sample_sheet, reference_manifest, multiqc_report, software_versions, settings,
-                  pipeline_version):
+                  pipeline_version, artifacts=None):
     with Path(sample_sheet).open(newline="", encoding="utf-8-sig") as handle:
         sample_metadata_by_id = {}
         for row in csv.DictReader(handle):
@@ -49,6 +49,11 @@ def make_manifest(sample_sheet, reference_manifest, multiqc_report, software_ver
         "samples": samples,
         "sample_metadata": sample_metadata,
     }
+    if artifacts is not None:
+        artifacts = sorted(artifacts, key=lambda item: item['sample_id'])
+        if [item['sample_id'] for item in artifacts] != samples:
+            raise ValueError('Artifact inventory must contain exactly one entry for every validated sample')
+        identity["artifacts"] = artifacts
     run_id = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:20]
     return {
         "phase1_run_id": run_id,
@@ -64,6 +69,7 @@ def make_manifest(sample_sheet, reference_manifest, multiqc_report, software_ver
         "multiqc_report_sha256": report_sha256,
         "software_versions": str(software_versions),
         "software_versions_sha256": software_versions_sha256,
+        **({"artifacts": artifacts} if artifacts is not None else {}),
     }
 
 
@@ -77,16 +83,39 @@ def main():
     parser.add_argument("--output-manifest", type=Path, required=True)
     parser.add_argument("--approval-template", type=Path, required=True)
     parser.add_argument("--pipeline-version", required=True)
+    parser.add_argument("--artifact-spec", type=Path)
+    parser.add_argument("--published-root", type=Path)
     args = parser.parse_args()
     try:
         settings = json.loads(args.settings.read_text())
+        artifacts = None
+        if args.artifact_spec:
+            if not args.published_root or not args.published_root.is_absolute():
+                raise ValueError("An absolute published-root is required for artifact inventory")
+            artifacts = []
+            spec = json.loads(args.artifact_spec.read_text())
+            for sample in spec:
+                record = {"sample_id": sample["sample_id"], "peaks": {}}
+                for key in ("bam", "bai"):
+                    source = Path(sample[key])
+                    record[key] = {"path": str(args.published_root / "filtered_bam" / source.name),
+                                   "sha256": file_sha256(source)}
+                for directory in sample["peak_dirs"]:
+                    for strength in ("strong", "weak"):
+                        source = Path(directory) / f"{strength}.narrowPeak"
+                        if source.is_file():
+                            record["peaks"][strength] = {
+                                "path": str(args.published_root / "peaks" / Path(directory).name / source.name),
+                                "sha256": file_sha256(source)}
+                artifacts.append(record)
         manifest = make_manifest(args.sample_sheet, args.reference_manifest, args.multiqc_report,
-                                 args.software_versions, settings, args.pipeline_version)
+                                 args.software_versions, settings, args.pipeline_version, artifacts)
     except (OSError, json.JSONDecodeError, KeyError, ValueError) as exc:
         parser.error(str(exc))
     args.output_manifest.write_text(json.dumps(manifest, indent=2) + "\n")
     template = {
         "phase1_run_id": manifest["phase1_run_id"],
+        "phase1_manifest_sha256": file_sha256(args.output_manifest),
         "approved": False,
         "reviewer": "",
         "approved_on": "",

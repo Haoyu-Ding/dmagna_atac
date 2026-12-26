@@ -30,7 +30,7 @@ The first version will process an arbitrary number of paired-end ATAC-seq sample
 - Selectable weak/strong peak outputs; minimum fold-enrichment filtering is disabled by default.
 - Per-sample and run-level QC summaries.
 - MAPQ distributions and threshold-sensitivity diagnostics, with a configurable minimum defaulting to 1.
-- A gated two-phase workflow: library QC and MultiQC first; TOBIAS footprinting only after approval of the matching Phase 1 manifest.
+- A gated three-phase workflow: sample QC and approval; treatment-level reproducible peaks and TOBIAS signals; validated replicate-aware DESeq2 and BINDetect analysis.
 - Configurable Tn5 shifts for insertion-site QC and shifted fragment exports.
 - Nextflow execution reports and a record of the validated input.
 
@@ -41,9 +41,8 @@ The first version will process an arbitrary number of paired-end ATAC-seq sample
 - Automatic assignment of Fish, Control, treatment, or replicate status.
 - Analysis of `Undetermined` reads.
 - Use of I1/I2 index-read FASTQ files for peak calling.
-- Condition-aware differential accessibility analysis.
-- Replicate-supported consensus peak construction.
-- Group-specific TOBIAS differential binding analysis.
+- Additional differential model families beyond the configurable DESeq2 additive design.
+- IDR-based reproducibility estimates beyond the implemented distinct-replicate coverage rule.
 - Peak annotation and functional enrichment.
 - Peak annotation and functional enrichment.
 - Biological conclusions about Fish versus Control samples.
@@ -81,7 +80,7 @@ sample_id,fastq_1,fastq_2,clone,treatment,replicate,batch
 | `replicate` | Biological replicate identifier | Required column; blank values are allowed with a validation warning |
 | `batch` | Batch identifier recorded for the experiment | Required column; blank values are allowed with a validation warning |
 
-These metadata values are recorded in run/QC outputs but do not currently control peak calling or statistical testing. Additional columns may be added later; unknown columns generate a warning rather than silently changing workflow behaviour.
+These metadata values are recorded in run/QC outputs. Phase 1 permits blanks with warnings; Phase 2 requires treatment and biological replicate identifiers, groups peaks and BAMs by treatment, and counts distinct `(clone, replicate)` units. Phase 3 retains original sample counts with an explicitly configured treatment/clone/batch design. Unknown sample-sheet columns generate warnings.
 
 ## 5. Sample, library, and lane semantics
 
@@ -207,11 +206,12 @@ flowchart LR
     I --> N2["Tn5-shifted fragment export and MAPQ diagnostics"]
     N --> O["Library QC overview and MultiQC"]
     O --> P["Phase 1 manifest and manual approval"]
-    P -->|"approved run ID"| Q["Phase 2: TOBIAS motif scan and per-library footprinting"]
-    Q --> R["Per-motif comparison plots across samples"]
+    P -->|"approved run ID"| Q["Phase 2: treatment reproducible peaks, merged BAMs and TOBIAS signals"]
+    Q --> R["Validated Phase 2 manifest"]
+    R --> S["Phase 3: replicate DESeq2 and TOBIAS BINDetect"]
 ```
 
-The deepTools stage uses all samples' bigWigs for the same annotation-derived gene intervals. `plotFingerprint` uses all filtered, indexed BAMs. The strong-narrow-peak union supports descriptive FRiP and Phase 2 TOBIAS regions; it is not a replicate-supported consensus. Condition-aware consensus peaks and statistical modeling await confirmation of the experimental metadata and replicate design.
+The deepTools stage uses all samples' bigWigs for the same annotation-derived gene intervals. `plotFingerprint` uses all filtered, indexed BAMs. The Phase 1 strong-narrow-peak union supports descriptive FRiP QC. Phase 2 constructs a separate treatment consensus with distinct biological-replicate support. Phase 3 validates it and retains replicate-level BAM counts for statistical modeling. See [three-phase.md](three-phase.md) for the interval rule, stage gates, designs and outputs.
 
 ### 9.3 Peak-calling modes and score thresholds
 

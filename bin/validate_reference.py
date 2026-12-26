@@ -87,6 +87,7 @@ def validate_reference(reference, annotation, index_files, mitochondrial_contig)
     return {
         "reference_fasta": Path(reference).name,
         "reference_sha256": sha256(reference),
+        "contig_lengths": lengths,
         "sequence_count": len(lengths),
         "total_bases": sum(lengths.values()),
         "mitochondrial_contig": mitochondrial_contig,

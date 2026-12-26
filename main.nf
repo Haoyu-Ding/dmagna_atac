@@ -1,5 +1,7 @@
 nextflow.enable.dsl=2
 
+include { PHASE2; PHASE3 } from './modules/analysis'
+
 /*
  * Configurable paired-end ATAC-seq pipeline.
  *
@@ -12,6 +14,7 @@ params.species_name = 'unspecified'
 params.genome_name = 'unspecified'
 params.phase = 'qc'
 params.qc_approval = null
+params.motif_database = null
 params.footprint_motifs = null
 params.reference_fasta = null
 params.bwa_index_dir = null
@@ -734,12 +737,20 @@ process MAKE_PHASE1_MANIFEST {
     path software_versions
     val pipeline_version
     path manifest_script
+    tuple val(artifact_metas), path(artifact_bams), path(artifact_bais)
+    tuple val(peak_metas), path(peak_directories)
 
     output:
     path 'phase1_manifest.json', emit: manifest
     path 'phase1_approval.template.json', emit: approval_template
 
     script:
+    def artifact_spec = artifact_metas.withIndex().collect { meta, index ->
+        [sample_id: meta.sample_id, bam: artifact_bams[index].toString(), bai: artifact_bais[index].toString(),
+         peak_dirs: peak_metas.withIndex().findAll { entry -> entry[0].sample_id == meta.sample_id && entry[0].mode == 'narrow' }
+            .collect { entry -> peak_directories[entry[1]].toString() }]
+    }
+    def published_root = file(params.outdir).toAbsolutePath().toString()
     def run_settings = groovy.json.JsonOutput.toJson([
         min_length: params.min_length,
         adapter_r1: params.adapter_r1,
@@ -769,6 +780,9 @@ process MAKE_PHASE1_MANIFEST {
         tss_plot_smoothing: params.tss_plot_smoothing,
     ])
     """
+    cat > phase1_artifacts.json <<'PHASE1_ARTIFACTS'
+    ${groovy.json.JsonOutput.toJson(artifact_spec)}
+    PHASE1_ARTIFACTS
     cat > phase1_settings.json <<'PHASE1_SETTINGS'
     ${run_settings}
     PHASE1_SETTINGS
@@ -780,475 +794,264 @@ process MAKE_PHASE1_MANIFEST {
         --settings phase1_settings.json \
         --output-manifest phase1_manifest.json \
         --approval-template phase1_approval.template.json \
-        --pipeline-version '${pipeline_version}'
-    """
-}
-
-
-process VALIDATE_MOTIFS {
-    tag 'footprint-motifs'
-
-    publishDir "${params.outdir}/pipeline_info", mode: 'copy'
-
-    input:
-    path motifs
-    path approved
-
-    output:
-    path 'footprint_motifs.jaspar', emit: validated_motifs
-    val 'motifs_validated', emit: complete
-
-    script:
-    """
-    TOBIAS FormatMotifs \
-        --input '${motifs}' \
-        --output footprint_motifs.jaspar \
-        --format jaspar
-    test -s footprint_motifs.jaspar
-    """
-}
-
-
-process CHECK_QC_APPROVAL {
-    tag 'phase1-approval-gate'
-
-    input:
-    path approval
-    path phase1_manifest
-    path validator_script
-
-    output:
-    path 'phase2_approved.json', emit: approved
-
-    script:
-    """
-    python ${validator_script} \
-        --approval '${approval}' \
-        --manifest '${phase1_manifest}' \
-        --output phase2_approved.json
-    """
-}
-
-
-process TOBIAS_TFBSCAN {
-    tag 'motif-scan'
-
-    publishDir "${params.outdir}/phase2/tobias", mode: 'copy'
-
-    input:
-    path reference
-    path fragment_qc
-    path motifs
-    path approved
-
-    output:
-    path 'tfbs', emit: sites
-
-    script:
-    """
-    set -euo pipefail
-    peak_file='${fragment_qc}/union_strong_peaks.bed'
-    [[ -s "\$peak_file" ]] || { echo 'No shared strong narrow peaks are available for TOBIAS.' >&2; exit 2; }
-    TOBIAS TFBScan \
-        --fasta '${reference}' \
-        --regions "\$peak_file" \
-        --motifs '${motifs}' \
-        --outdir tfbs \
-        --cores ${task.cpus}
-    """
-}
-
-
-process TOBIAS_PER_LIBRARY {
-    tag "${meta.sample_id}"
-
-    publishDir "${params.outdir}/phase2/tobias/${meta.sample_id}", mode: 'copy'
-
-    input:
-    tuple val(meta), path(filtered_bam), path(filtered_bai)
-    path reference
-    path fragment_qc
-    path tfbs
-    path approved
-
-    output:
-    tuple val(meta), path('tobias_results'), emit: reports
-
-    script:
-    """
-    set -euo pipefail
-    peak_file='${fragment_qc}/union_strong_peaks.bed'
-    mkdir -p tobias_results/atacorrect tobias_results/plots
-    TOBIAS ATACorrect \
-        --bam '${filtered_bam}' \
-        --genome '${reference}' \
-        --peaks "\$peak_file" \
-        --read_shift ${params.tn5_shift_plus} -${params.tn5_shift_minus} \
-        --drop-chroms '${params.mitochondrial_contig}' \
-        --outdir tobias_results/atacorrect \
-        --prefix '${meta.sample_id}' \
-        --cores ${task.cpus}
-    corrected_bw=\$(find tobias_results/atacorrect -type f -name '*_corrected.bw' -print -quit)
-    [[ -n "\$corrected_bw" ]] || { echo 'TOBIAS ATACorrect did not create a corrected bigWig.' >&2; exit 2; }
-    expected_corrected_bw='tobias_results/atacorrect/${meta.sample_id}_corrected.bw'
-    if [[ "\$corrected_bw" != "\$expected_corrected_bw" ]]; then
-        mv "\$corrected_bw" "\$expected_corrected_bw"
-    fi
-    corrected_bw="\$expected_corrected_bw"
-    TOBIAS ScoreBigwig \
-        --signal "\$corrected_bw" \
-        --regions "\$peak_file" \
-        --output 'tobias_results/${meta.sample_id}_footprints.bw' \
-        --cores ${task.cpus}
-    fragment_count=\$(samtools view -c -f 65 '${filtered_bam}')
-    mapfile -t motif_beds < <(find '${tfbs}' -type f -name '*.bed' | sort)
-    ((\${#motif_beds[@]} > 0)) || { echo 'TOBIAS TFBScan produced no motif-site BED files.' >&2; exit 2; }
-    for motif_bed in "\${motif_beds[@]}"; do
-        motif_name=\$(basename "\$motif_bed" .bed)
-        TOBIAS PlotAggregate \
-            --TFBS "\$motif_bed" \
-            --signals "\$corrected_bw" \
-            --output "tobias_results/plots/${meta.sample_id}.\$motif_name.footprints.pdf" \
-            --flank 100 \
-            --share-y both \
-            --title '${meta.sample_id}: '"\$motif_name"' ('"\$fragment_count"' retained fragments)'
-    done
-    printf 'sample_id\tretained_fragments\n%s\t%s\n' '${meta.sample_id}' "\$fragment_count" \
-        > 'tobias_results/${meta.sample_id}.fragment_count.tsv'
-    """
-}
-
-
-process TOBIAS_AGGREGATE {
-    tag 'cross-sample-footprints'
-
-    publishDir "${params.outdir}/phase2/tobias/comparison", mode: 'copy'
-
-    input:
-    tuple val(metas), path(corrected_bws)
-    path tfbs
-    path approved
-
-    output:
-    path 'tobias_comparison', emit: reports
-
-    script:
-    def signals = corrected_bws instanceof List ? corrected_bws : [corrected_bws]
-    def signal_args = signals.collect { "'${it.name}'" }.join(' ')
-    def sample_labels = metas.collect { it.sample_id }.join(', ')
-    """
-    set -euo pipefail
-    mkdir -p tobias_comparison
-    mapfile -t motif_beds < <(find '${tfbs}' -type f -name '*.bed' | sort)
-    ((\${#motif_beds[@]} > 0)) || { echo 'TOBIAS TFBScan produced no motif-site BED files.' >&2; exit 2; }
-    for motif_bed in "\${motif_beds[@]}"; do
-        motif_name=\$(basename "\$motif_bed" .bed)
-        TOBIAS PlotAggregate \
-            --TFBS "\$motif_bed" \
-            --signals ${signal_args} \
-            --output "tobias_comparison/\$motif_name.footprints_across_samples.pdf" \
-            --flank 100 \
-            --share-y both \
-            --title 'ATAC footprints across samples: ${sample_labels} / '"\$motif_name"
-    done
-    cp '${approved}' tobias_comparison/phase2_approval.json
-    printf 'samples\t%s\n' '${sample_labels}' \
-        > tobias_comparison/samples.tsv
+        --pipeline-version '${pipeline_version}' \
+        --artifact-spec phase1_artifacts.json --published-root '${published_root}'
     """
 }
 
 
 workflow {
-    if (!(params.phase in ['qc', 'analysis'])) {
-        error "Invalid --phase '${params.phase}': choose qc or analysis"
-    }
-    if (!params.samplesheet) {
-        error "Missing --samplesheet"
-    }
-    if (!params.species_name || params.species_name.toString().trim() in ['', 'unspecified']) {
-        error "Set --species_name in the selected species configuration"
-    }
-    if (!params.genome_name || params.genome_name.toString().trim() in ['', 'unspecified']) {
-        error "Set --genome_name to the selected assembly name or accession"
-    }
-    if (!params.reference_fasta) {
-        error "Missing --reference_fasta: provide the genome assembly FASTA for the selected species"
-    }
-    if (!params.bwa_index_dir) {
-        error "Missing --bwa_index_dir: provide the directory containing the BWA-MEM2 index files"
-    }
-    if (!params.gene_annotation) {
-        error "Missing --gene_annotation: provide a GFF3 or GTF matching the reference FASTA"
-    }
-    if (!params.mitochondrial_contig) {
-        error "Missing --mitochondrial_contig: provide the mitochondrial contig name for this reference"
-    }
-    if (!params.macs_genome_size) {
-        error "Missing --macs_genome_size: provide the effective genome size selected for this reference"
-    }
-    if (!params.container) {
-        error "Missing --container: provide the versioned Apptainer SIF image"
-    }
-    def filter_settings = [:]
-    [min_length: params.min_length, min_aligned_length: params.min_aligned_length,
-     min_mapq: params.min_mapq, max_nm: params.max_nm,
-     max_insert_size: params.max_insert_size, tn5_shift_plus: params.tn5_shift_plus,
-     tn5_shift_minus: params.tn5_shift_minus, bigwig_bin_size: params.bigwig_bin_size,
-     fingerprint_bins: params.fingerprint_bins].each { key, value ->
-        try {
-            filter_settings[key] = Integer.parseInt(value.toString())
-        } catch (NumberFormatException e) {
-            error "${key} must be an integer"
+    def phase = [qc: 'qc', phase1: 'qc', signals: 'signals', phase2: 'signals',
+                 analysis: 'signals', differential: 'differential', phase3: 'differential'][params.phase]
+    if (!phase) { error "Invalid --phase '${params.phase}': choose qc, signals, or differential" }
+    if (phase == 'qc') {
+        if (!params.samplesheet) {
+            error "Missing --samplesheet"
         }
-    }
-    if (filter_settings.min_length < 1 || filter_settings.min_aligned_length < 1 ||
-        filter_settings.min_mapq < 0 || filter_settings.min_mapq > 254 || filter_settings.max_nm < 0 ||
-        filter_settings.max_insert_size < 1 || filter_settings.tn5_shift_plus < 0 ||
-        filter_settings.tn5_shift_minus < 0 || filter_settings.bigwig_bin_size < 1 ||
-        filter_settings.fingerprint_bins < 1) {
-        error "Read lengths, insert size, bin counts, and MAPQ must be within their valid positive ranges; Tn5 shifts and NM limit must be nonnegative"
-    }
-    if (params.phase == 'analysis' && !params.qc_approval) {
-        error "Phase 2 requires --qc_approval copied from the Phase 1 approval template after QC review"
-    }
-    if (params.phase == 'analysis' && !params.footprint_motifs) {
-        error "Phase 2 requires --footprint_motifs in JASPAR or MEME format; select a species-relevant motif set"
-    }
-    if (!(params.peak_mode in ['narrow', 'broad', 'both'])) {
-        error "Invalid --peak_mode '${params.peak_mode}': choose narrow, broad, or both"
-    }
-    if (!(params.peak_strength in ['weak', 'strong', 'both'])) {
-        error "Invalid --peak_strength '${params.peak_strength}': choose weak, strong, or both"
-    }
-    if (params.phase == 'analysis' &&
-        (!(params.peak_mode in ['narrow', 'both']) || !(params.peak_strength in ['strong', 'both']))) {
-        error "Phase 2 TOBIAS requires strong narrow peaks; choose --peak_mode narrow or both and --peak_strength strong or both"
-    }
-    def peak_p_weak
-    def peak_p_strong
-    def peak_q_weak
-    def peak_q_strong
-    try {
-        peak_p_weak = new BigDecimal(params.peak_p_weak.toString())
-        peak_p_strong = new BigDecimal(params.peak_p_strong.toString())
-        peak_q_weak = new BigDecimal(params.peak_q_weak.toString())
-        peak_q_strong = new BigDecimal(params.peak_q_strong.toString())
-    } catch (NumberFormatException e) {
-        error "Peak p/q cutoffs must be numeric values"
-    }
-    if (!(peak_p_weak > 0 && peak_p_weak < 1 && peak_p_strong > 0 && peak_p_strong < 1)) {
-        error "Peak p-value cutoffs must be between 0 and 1"
-    }
-    if (!(peak_q_weak > 0 && peak_q_weak < 1 && peak_q_strong > 0 && peak_q_strong < 1)) {
-        error "Peak q-value cutoffs must be between 0 and 1"
-    }
-    if (!(peak_p_strong < peak_p_weak && peak_q_strong < peak_q_weak)) {
-        error "Strong p/q cutoffs must be more stringent (lower) than weak cutoffs"
-    }
-
-    def tss_settings = [:]
-    [flank: params.tss_flank, background: params.tss_background_width,
-     center: params.tss_center_half_width, smoothing: params.tss_plot_smoothing].each { key, value ->
-        try {
-            tss_settings[key] = Integer.parseInt(value.toString())
-        } catch (NumberFormatException e) {
-            error "TSS window settings must be integers"
+        if (!params.species_name || params.species_name.toString().trim() in ['', 'unspecified']) {
+            error "Set --species_name in the selected species configuration"
         }
-    }
-    if (tss_settings.flank < 1 || tss_settings.background < 1 || tss_settings.background > tss_settings.flank ||
-        tss_settings.center < 0 || tss_settings.center >= tss_settings.flank - tss_settings.background ||
-        tss_settings.smoothing < 1 || tss_settings.smoothing % 2 != 1 || tss_settings.smoothing > 2 * tss_settings.flank + 1) {
-        error "Invalid TSS settings: use nonoverlapping center/background windows and a positive odd smoothing width within the TSS window"
-    }
-
-    samplesheet_ch = Channel.fromPath(params.samplesheet, checkIfExists: true)
-    reference_ch = Channel.fromPath(params.reference_fasta, checkIfExists: true).first()
-    bwa_index_ch = Channel.fromPath(
-        "${params.bwa_index_dir}/*",
-        type: 'file',
-        checkIfExists: true,
-    ).collect()
-    gene_annotation_ch = Channel.fromPath(params.gene_annotation, checkIfExists: true).first()
-
-    if (params.phase == 'analysis') {
-        motifs_ch = Channel.fromPath(params.footprint_motifs, checkIfExists: true).first()
-    }
-
-    VALIDATE_INPUT(
-        samplesheet_ch,
-        Channel.value(file("${projectDir}/bin/validate_samplesheet.py", checkIfExists: true)),
-    )
-    VALIDATE_REFERENCE(
-        reference_ch,
-        gene_annotation_ch,
-        bwa_index_ch,
-        Channel.value(file("${projectDir}/bin/validate_reference.py", checkIfExists: true)),
-    )
-
-    sample_rows = VALIDATE_INPUT.out.validated_samplesheet
-        .splitCsv(header: true)
-        .map { row ->
-            def meta = [
-                sample_id: row.sample_id,
-                clone: row.clone ?: '',
-                treatment: row.treatment ?: '',
-                replicate: row.replicate ?: '',
-                batch: row.batch ?: '',
-            ]
-            tuple(meta, file(row.fastq_1), file(row.fastq_2))
+        if (!params.genome_name || params.genome_name.toString().trim() in ['', 'unspecified']) {
+            error "Set --genome_name to the selected assembly name or accession"
         }
-        .groupTuple(by: 0)
-
-    RAW_FASTQC(sample_rows)
-    TRIM_READS(sample_rows)
-    TRIMMED_FASTQC(TRIM_READS.out.trimmed)
-    ALIGN_READS(TRIM_READS.out.trimmed, reference_ch, bwa_index_ch,
-                VALIDATE_REFERENCE.out.complete)
-    FILTER_BAM(ALIGN_READS.out.aligned, Channel.value(file("${projectDir}/bin/filter_paired_alignments.py", checkIfExists: true)))
-    EXPORT_TN5_FRAGMENTS(
-        FILTER_BAM.out.filtered,
-        Channel.value(file("${projectDir}/bin/export_tn5_fragments.py", checkIfExists: true)),
-    )
-    filtering_report_inputs = FILTER_BAM.out.report_inputs
-        .collect(flat: false)
-        .map { rows ->
-            def ordered = rows.sort { first, second -> first[0].sample_id <=> second[0].sample_id }
-            tuple(ordered.collect { it[0] }, ordered.collect { it[1] }, ordered.collect { it[2] })
+        if (!params.reference_fasta) {
+            error "Missing --reference_fasta: provide the genome assembly FASTA for the selected species"
         }
-    FILTERING_REPORT(filtering_report_inputs, Channel.value(file("${projectDir}/bin/make_filtering_report.py", checkIfExists: true)))
-    PREPARE_TSS_REGIONS(
-        FILTER_BAM.out.filtered.first(),
-        gene_annotation_ch,
-        Channel.value(file("${projectDir}/bin/make_tss_qc.py", checkIfExists: true)),
-        Channel.value(file("${projectDir}/bin/make_deeptools_regions.py", checkIfExists: true)),
-    )
-    TSS_QC(
-        FILTER_BAM.out.tss_inputs,
-        PREPARE_TSS_REGIONS.out.regions.first(),
-        Channel.value(file("${projectDir}/bin/make_tss_qc.py", checkIfExists: true)),
-        Channel.value(file("${projectDir}/bin/make_deeptools_regions.py", checkIfExists: true)),
-    )
-    BAM_COVERAGE(FILTER_BAM.out.filtered)
-
-    deeptools_inputs = BAM_COVERAGE.out.signal
-        .collect(flat: false)
-        .map { rows ->
-            tuple(
-                rows.collect { it[0] },
-                rows.collect { it[1] },
-                rows.collect { it[2] },
-                rows.collect { it[3] },
-            )
+        if (!params.bwa_index_dir) {
+            error "Missing --bwa_index_dir: provide the directory containing the BWA-MEM2 index files"
         }
-    DEEPTOOLS_QC(deeptools_inputs, gene_annotation_ch)
-    peak_modes = params.peak_mode == 'both' ? ['narrow', 'broad'] : [params.peak_mode]
-    peak_configs = []
-    peak_modes.each { mode ->
-        if (mode == 'narrow') {
-            peak_configs << [mode: mode, strength: params.peak_strength, type: 'pq', weak: peak_q_weak, strong: peak_q_strong]
-        } else {
-            ['p', 'q'].each { type ->
-                def weak = type == 'p' ? peak_p_weak : peak_q_weak
-                def strong = type == 'p' ? peak_p_strong : peak_q_strong
-                peak_configs << [mode: mode, strength: params.peak_strength, type: type, weak: weak, strong: strong]
+        if (!params.gene_annotation) {
+            error "Missing --gene_annotation: provide a GFF3 or GTF matching the reference FASTA"
+        }
+        if (!params.mitochondrial_contig) {
+            error "Missing --mitochondrial_contig: provide the mitochondrial contig name for this reference"
+        }
+        if (!params.macs_genome_size) {
+            error "Missing --macs_genome_size: provide the effective genome size selected for this reference"
+        }
+        if (!params.container) {
+            error "Missing --container: provide the versioned Apptainer SIF image"
+        }
+        def filter_settings = [:]
+        [min_length: params.min_length, min_aligned_length: params.min_aligned_length,
+         min_mapq: params.min_mapq, max_nm: params.max_nm,
+         max_insert_size: params.max_insert_size, tn5_shift_plus: params.tn5_shift_plus,
+         tn5_shift_minus: params.tn5_shift_minus, bigwig_bin_size: params.bigwig_bin_size,
+         fingerprint_bins: params.fingerprint_bins].each { key, value ->
+            try {
+                filter_settings[key] = Integer.parseInt(value.toString())
+            } catch (NumberFormatException e) {
+                error "${key} must be an integer"
             }
         }
-    }
+        if (filter_settings.min_length < 1 || filter_settings.min_aligned_length < 1 ||
+            filter_settings.min_mapq < 0 || filter_settings.min_mapq > 254 || filter_settings.max_nm < 0 ||
+            filter_settings.max_insert_size < 1 || filter_settings.tn5_shift_plus < 0 ||
+            filter_settings.tn5_shift_minus < 0 || filter_settings.bigwig_bin_size < 1 ||
+            filter_settings.fingerprint_bins < 1) {
+            error "Read lengths, insert size, bin counts, and MAPQ must be within their valid positive ranges; Tn5 shifts and NM limit must be nonnegative"
+        }
+        if (!(params.peak_mode in ['narrow', 'broad', 'both'])) {
+            error "Invalid --peak_mode '${params.peak_mode}': choose narrow, broad, or both"
+        }
+        if (!(params.peak_strength in ['weak', 'strong', 'both'])) {
+            error "Invalid --peak_strength '${params.peak_strength}': choose weak, strong, or both"
+        }
+        def peak_p_weak
+        def peak_p_strong
+        def peak_q_weak
+        def peak_q_strong
+        try {
+            peak_p_weak = new BigDecimal(params.peak_p_weak.toString())
+            peak_p_strong = new BigDecimal(params.peak_p_strong.toString())
+            peak_q_weak = new BigDecimal(params.peak_q_weak.toString())
+            peak_q_strong = new BigDecimal(params.peak_q_strong.toString())
+        } catch (NumberFormatException e) {
+            error "Peak p/q cutoffs must be numeric values"
+        }
+        if (!(peak_p_weak > 0 && peak_p_weak < 1 && peak_p_strong > 0 && peak_p_strong < 1)) {
+            error "Peak p-value cutoffs must be between 0 and 1"
+        }
+        if (!(peak_q_weak > 0 && peak_q_weak < 1 && peak_q_strong > 0 && peak_q_strong < 1)) {
+            error "Peak q-value cutoffs must be between 0 and 1"
+        }
+        if (!(peak_p_strong < peak_p_weak && peak_q_strong < peak_q_weak)) {
+            error "Strong p/q cutoffs must be more stringent (lower) than weak cutoffs"
+        }
 
-    peak_inputs = FILTER_BAM.out.filtered.combine(DEEPTOOLS_QC.out.complete)
-        .flatMap { row ->
-            peak_configs.collect { config ->
-                tuple(row[0], row[1], row[2], row[3], config.mode, config.strength, config.type, config.weak, config.strong)
+        def tss_settings = [:]
+        [flank: params.tss_flank, background: params.tss_background_width,
+         center: params.tss_center_half_width, smoothing: params.tss_plot_smoothing].each { key, value ->
+            try {
+                tss_settings[key] = Integer.parseInt(value.toString())
+            } catch (NumberFormatException e) {
+                error "TSS window settings must be integers"
             }
         }
-    CALL_PEAKS(peak_inputs, Channel.value(file("${projectDir}/bin/filter_narrow_peaks.py", checkIfExists: true)))
-
-    fragment_report_inputs = FILTER_BAM.out.fragment_inputs
-        .collect(flat: false)
-        .map { rows ->
-            def ordered = rows.sort { first, second -> first[0].sample_id <=> second[0].sample_id }
-            tuple(ordered.collect { it[0] }, ordered.collect { it[1] }, ordered.collect { it[2] })
+        if (tss_settings.flank < 1 || tss_settings.background < 1 || tss_settings.background > tss_settings.flank ||
+            tss_settings.center < 0 || tss_settings.center >= tss_settings.flank - tss_settings.background ||
+            tss_settings.smoothing < 1 || tss_settings.smoothing % 2 != 1 || tss_settings.smoothing > 2 * tss_settings.flank + 1) {
+            error "Invalid TSS settings: use nonoverlapping center/background windows and a positive odd smoothing width within the TSS window"
         }
-    fragment_peak_inputs = CALL_PEAKS.out.peak_results
-        .collect(flat: false)
-        .map { rows ->
-            tuple(
-                rows.collect { [sample_id: it[0].sample_id, mode: it[1], strength: it[2], type: it[3]] },
-                rows.collect { it[4] },
-            )
-        }
-    FRAGMENT_QC_REPORT(
-        fragment_report_inputs,
-        fragment_peak_inputs,
-        Channel.value(file("${projectDir}/bin/make_fragment_qc.py", checkIfExists: true)),
-    )
-    library_tss_inputs = TSS_QC.out.reports
-        .collect(flat: false)
-        .map { rows ->
-            def ordered = rows.sort { first, second -> first[0].sample_id <=> second[0].sample_id }
-            tuple(ordered.collect { it[0] }, ordered.collect { it[1] })
-        }
-    LIBRARY_QC_REPORT(
-        library_tss_inputs,
-        FRAGMENT_QC_REPORT.out.reports,
-        Channel.value(file("${projectDir}/bin/make_library_qc.py", checkIfExists: true)),
-    )
 
-    MULTIQC_SUMMARY(
-        RAW_FASTQC.out.raw_qc.map { meta, report_dir -> report_dir }.collect(),
-        TRIMMED_FASTQC.out.trimmed_qc.map { meta, report_dir -> report_dir }.collect(),
-        TRIM_READS.out.cutadapt_report.collect(),
-        FILTER_BAM.out.flagstat.collect(),
-        CALL_PEAKS.out.peak_results.map { meta, mode, strength, type, result_dir -> result_dir }.collect(),
-        DEEPTOOLS_QC.out.reports,
-        FILTERING_REPORT.out.reports,
-        LIBRARY_QC_REPORT.out.reports,
-        Channel.value(file("${projectDir}/bin/make_multiqc_config.py", checkIfExists: true)),
-    )
-    SOFTWARE_VERSIONS(Channel.value(true))
-    MAKE_PHASE1_MANIFEST(
-        VALIDATE_INPUT.out.validated_samplesheet,
-        VALIDATE_REFERENCE.out.manifest,
-        MULTIQC_SUMMARY.out.multiqc,
-        SOFTWARE_VERSIONS.out,
-        Channel.value(workflow.manifest.version),
-        Channel.value(file("${projectDir}/bin/make_phase1_manifest.py", checkIfExists: true)),
-    )
+        samplesheet_ch = Channel.fromPath(params.samplesheet, checkIfExists: true)
+        reference_ch = Channel.fromPath(params.reference_fasta, checkIfExists: true).first()
+        bwa_index_ch = Channel.fromPath(
+            "${params.bwa_index_dir}/*",
+            type: 'file',
+            checkIfExists: true,
+        ).collect()
+        gene_annotation_ch = Channel.fromPath(params.gene_annotation, checkIfExists: true).first()
 
-    if (params.phase == 'analysis') {
-        approval_ch = Channel.fromPath(params.qc_approval, checkIfExists: true).first()
-        CHECK_QC_APPROVAL(
-            approval_ch,
-            MAKE_PHASE1_MANIFEST.out.manifest,
-            Channel.value(file("${projectDir}/bin/validate_qc_approval.py", checkIfExists: true)),
+        VALIDATE_INPUT(
+            samplesheet_ch,
+            Channel.value(file("${projectDir}/bin/validate_samplesheet.py", checkIfExists: true)),
         )
-        VALIDATE_MOTIFS(motifs_ch, CHECK_QC_APPROVAL.out.approved.first())
-        TOBIAS_TFBSCAN(
+        VALIDATE_REFERENCE(
             reference_ch,
-            FRAGMENT_QC_REPORT.out.reports,
-            VALIDATE_MOTIFS.out.validated_motifs,
-            CHECK_QC_APPROVAL.out.approved,
+            gene_annotation_ch,
+            bwa_index_ch,
+            Channel.value(file("${projectDir}/bin/validate_reference.py", checkIfExists: true)),
         )
-        TOBIAS_PER_LIBRARY(
+
+        sample_rows = VALIDATE_INPUT.out.validated_samplesheet
+            .splitCsv(header: true)
+            .map { row ->
+                def meta = [
+                    sample_id: row.sample_id,
+                    clone: row.clone ?: '',
+                    treatment: row.treatment ?: '',
+                    replicate: row.replicate ?: '',
+                    batch: row.batch ?: '',
+                ]
+                tuple(meta, file(row.fastq_1), file(row.fastq_2))
+            }
+            .groupTuple(by: 0)
+
+        RAW_FASTQC(sample_rows)
+        TRIM_READS(sample_rows)
+        TRIMMED_FASTQC(TRIM_READS.out.trimmed)
+        ALIGN_READS(TRIM_READS.out.trimmed, reference_ch, bwa_index_ch,
+                    VALIDATE_REFERENCE.out.complete)
+        FILTER_BAM(ALIGN_READS.out.aligned, Channel.value(file("${projectDir}/bin/filter_paired_alignments.py", checkIfExists: true)))
+        EXPORT_TN5_FRAGMENTS(
             FILTER_BAM.out.filtered,
-            reference_ch,
-            FRAGMENT_QC_REPORT.out.reports.first(),
-            TOBIAS_TFBSCAN.out.sites.first(),
-            CHECK_QC_APPROVAL.out.approved.first(),
+            Channel.value(file("${projectDir}/bin/export_tn5_fragments.py", checkIfExists: true)),
         )
-        corrected_signal_inputs = TOBIAS_PER_LIBRARY.out.reports
-            .map { meta, result_dir ->
-                tuple(meta, file("${result_dir}/atacorrect/${meta.sample_id}_corrected.bw"))
+        filtering_report_inputs = FILTER_BAM.out.report_inputs
+            .collect(flat: false)
+            .map { rows ->
+                def ordered = rows.sort { first, second -> first[0].sample_id <=> second[0].sample_id }
+                tuple(ordered.collect { it[0] }, ordered.collect { it[1] }, ordered.collect { it[2] })
             }
+        FILTERING_REPORT(filtering_report_inputs, Channel.value(file("${projectDir}/bin/make_filtering_report.py", checkIfExists: true)))
+        PREPARE_TSS_REGIONS(
+            FILTER_BAM.out.filtered.first(),
+            gene_annotation_ch,
+            Channel.value(file("${projectDir}/bin/make_tss_qc.py", checkIfExists: true)),
+            Channel.value(file("${projectDir}/bin/make_deeptools_regions.py", checkIfExists: true)),
+        )
+        TSS_QC(
+            FILTER_BAM.out.tss_inputs,
+            PREPARE_TSS_REGIONS.out.regions.first(),
+            Channel.value(file("${projectDir}/bin/make_tss_qc.py", checkIfExists: true)),
+            Channel.value(file("${projectDir}/bin/make_deeptools_regions.py", checkIfExists: true)),
+        )
+        BAM_COVERAGE(FILTER_BAM.out.filtered)
+
+        deeptools_inputs = BAM_COVERAGE.out.signal
+            .collect(flat: false)
+            .map { rows ->
+                tuple(
+                    rows.collect { it[0] },
+                    rows.collect { it[1] },
+                    rows.collect { it[2] },
+                    rows.collect { it[3] },
+                )
+            }
+        DEEPTOOLS_QC(deeptools_inputs, gene_annotation_ch)
+        peak_modes = params.peak_mode == 'both' ? ['narrow', 'broad'] : [params.peak_mode]
+        peak_configs = []
+        peak_modes.each { mode ->
+            if (mode == 'narrow') {
+                peak_configs << [mode: mode, strength: params.peak_strength, type: 'pq', weak: peak_q_weak, strong: peak_q_strong]
+            } else {
+                ['p', 'q'].each { type ->
+                    def weak = type == 'p' ? peak_p_weak : peak_q_weak
+                    def strong = type == 'p' ? peak_p_strong : peak_q_strong
+                    peak_configs << [mode: mode, strength: params.peak_strength, type: type, weak: weak, strong: strong]
+                }
+            }
+        }
+
+        peak_inputs = FILTER_BAM.out.filtered.combine(DEEPTOOLS_QC.out.complete)
+            .flatMap { row ->
+                peak_configs.collect { config ->
+                    tuple(row[0], row[1], row[2], row[3], config.mode, config.strength, config.type, config.weak, config.strong)
+                }
+            }
+        CALL_PEAKS(peak_inputs, Channel.value(file("${projectDir}/bin/filter_narrow_peaks.py", checkIfExists: true)))
+
+        fragment_report_inputs = FILTER_BAM.out.fragment_inputs
+            .collect(flat: false)
+            .map { rows ->
+                def ordered = rows.sort { first, second -> first[0].sample_id <=> second[0].sample_id }
+                tuple(ordered.collect { it[0] }, ordered.collect { it[1] }, ordered.collect { it[2] })
+            }
+        fragment_peak_inputs = CALL_PEAKS.out.peak_results
+            .collect(flat: false)
+            .map { rows ->
+                tuple(
+                    rows.collect { [sample_id: it[0].sample_id, mode: it[1], strength: it[2], type: it[3]] },
+                    rows.collect { it[4] },
+                )
+            }
+        FRAGMENT_QC_REPORT(
+            fragment_report_inputs,
+            fragment_peak_inputs,
+            Channel.value(file("${projectDir}/bin/make_fragment_qc.py", checkIfExists: true)),
+        )
+        library_tss_inputs = TSS_QC.out.reports
             .collect(flat: false)
             .map { rows ->
                 def ordered = rows.sort { first, second -> first[0].sample_id <=> second[0].sample_id }
                 tuple(ordered.collect { it[0] }, ordered.collect { it[1] })
             }
-        TOBIAS_AGGREGATE(
-            corrected_signal_inputs,
-            TOBIAS_TFBSCAN.out.sites.first(),
-            CHECK_QC_APPROVAL.out.approved.first(),
+        LIBRARY_QC_REPORT(
+            library_tss_inputs,
+            FRAGMENT_QC_REPORT.out.reports,
+            Channel.value(file("${projectDir}/bin/make_library_qc.py", checkIfExists: true)),
         )
+
+        MULTIQC_SUMMARY(
+            RAW_FASTQC.out.raw_qc.map { meta, report_dir -> report_dir }.collect(),
+            TRIMMED_FASTQC.out.trimmed_qc.map { meta, report_dir -> report_dir }.collect(),
+            TRIM_READS.out.cutadapt_report.collect(),
+            FILTER_BAM.out.flagstat.collect(),
+            CALL_PEAKS.out.peak_results.map { meta, mode, strength, type, result_dir -> result_dir }.collect(),
+            DEEPTOOLS_QC.out.reports,
+            FILTERING_REPORT.out.reports,
+            LIBRARY_QC_REPORT.out.reports,
+            Channel.value(file("${projectDir}/bin/make_multiqc_config.py", checkIfExists: true)),
+        )
+        SOFTWARE_VERSIONS(Channel.value(true))
+        MAKE_PHASE1_MANIFEST(
+            VALIDATE_INPUT.out.validated_samplesheet,
+            VALIDATE_REFERENCE.out.manifest,
+            MULTIQC_SUMMARY.out.multiqc,
+            SOFTWARE_VERSIONS.out,
+            Channel.value(workflow.manifest.version),
+            Channel.value(file("${projectDir}/bin/make_phase1_manifest.py", checkIfExists: true)),
+            FILTER_BAM.out.filtered.collect(flat: false).map { rows ->
+                tuple(rows.collect { it[0] }, rows.collect { it[1] }, rows.collect { it[2] })
+            },
+            CALL_PEAKS.out.peak_results.collect(flat: false).map { rows ->
+                tuple(rows.collect { [sample_id: it[0].sample_id, mode: it[1]] }, rows.collect { it[4] })
+            },
+        )
+    } else if (phase == 'signals') {
+        PHASE2()
+    } else {
+        PHASE3()
     }
 }

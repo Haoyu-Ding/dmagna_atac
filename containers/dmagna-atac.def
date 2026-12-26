@@ -4,6 +4,7 @@ From: mambaorg/micromamba:1.5.8
 %files
     environment.yml /opt/dmagna-atac/environment.yml
     environment-tobias.yml /opt/dmagna-atac/environment-tobias.yml
+    environment-analysis.yml /opt/dmagna-atac/environment-analysis.yml
     bin/validate_samplesheet.py /opt/dmagna-atac/bin/validate_samplesheet.py
     bin/filter_paired_alignments.py /opt/dmagna-atac/bin/filter_paired_alignments.py
     bin/make_deeptools_regions.py /opt/dmagna-atac/bin/make_deeptools_regions.py
@@ -14,23 +15,24 @@ From: mambaorg/micromamba:1.5.8
     test -s /opt/dmagna-atac/environment.yml
     micromamba install --yes --name base --file /opt/dmagna-atac/environment.yml
     micromamba create --yes --prefix /opt/tobias --file /opt/dmagna-atac/environment-tobias.yml
+    micromamba create --yes --prefix /opt/analysis --file /opt/dmagna-atac/environment-analysis.yml
     micromamba clean --all --yes
     chmod 0755 /opt/dmagna-atac/bin/validate_samplesheet.py
     chmod 0755 /opt/dmagna-atac/bin/filter_paired_alignments.py
     chmod 0755 /opt/dmagna-atac/bin/make_deeptools_regions.py
-    rm -f /opt/dmagna-atac/environment.yml /opt/dmagna-atac/environment-tobias.yml
+    rm -f /opt/dmagna-atac/environment.yml /opt/dmagna-atac/environment-tobias.yml /opt/dmagna-atac/environment-analysis.yml
 
 %environment
     export MAMBA_ROOT_PREFIX=/opt/conda
-    export PATH=/opt/conda/bin:/opt/dmagna-atac/bin:/opt/tobias/bin:$PATH
+    export PATH=/opt/conda/bin:/opt/dmagna-atac/bin:/opt/tobias/bin:/opt/analysis/bin:$PATH
 
 %labels
     Author Haoyu Ding
     Project dmagna_atac
-    Version 0.5.0
+    Version 0.6.0
 
 %test
-    export PATH=/opt/conda/bin:/opt/dmagna-atac/bin:/opt/tobias/bin:$PATH
+    export PATH=/opt/conda/bin:/opt/dmagna-atac/bin:/opt/tobias/bin:/opt/analysis/bin:$PATH
     python --version
     fastqc --version
     cutadapt --version
@@ -45,6 +47,10 @@ From: mambaorg/micromamba:1.5.8
     python /opt/dmagna-atac/bin/filter_paired_alignments.py --help
     python /opt/dmagna-atac/bin/make_deeptools_regions.py --help
     /opt/tobias/bin/TOBIAS --help >/dev/null
+    /opt/tobias/bin/TOBIAS ATACorrect --help >/dev/null
+    /opt/tobias/bin/TOBIAS ScoreBigwig --help >/dev/null
+    /opt/tobias/bin/TOBIAS BINDetect --help >/dev/null
+    /opt/analysis/bin/Rscript -e 'library(DESeq2); library(jsonlite); packageVersion("DESeq2")'
 
 %runscript
     exec "$@"

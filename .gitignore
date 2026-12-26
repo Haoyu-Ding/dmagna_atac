@@ -12,3 +12,5 @@ results/
 *.sif
 __pycache__/
 .pytest_cache/
+.matplotlib/
+/docs/handoff-next-chat.md

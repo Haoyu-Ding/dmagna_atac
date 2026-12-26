@@ -9,17 +9,39 @@
     },
     "phase": {
       "type": "string",
-      "enum": ["qc", "analysis"],
+      "enum": [
+        "qc",
+        "signals",
+        "differential",
+        "phase1",
+        "phase2",
+        "phase3",
+        "analysis"
+      ],
       "default": "qc",
-      "description": "Run Phase 1 library QC, or require a matching Phase 1 approval before Phase 2 TOBIAS footprinting"
+      "description": "qc: Phase 1; signals: approved Phase 1 to treatment signals; differential: validated Phase 2 to DESeq2 and BINDetect. analysis is a legacy alias for signals."
     },
     "qc_approval": {
-      "type": ["string", "null"],
-      "description": "Phase 1 approval JSON copied from the generated template; required for --phase analysis"
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Reviewed Phase 1 approval JSON including its manifest checksum; required for signals"
+    },
+    "motif_database": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "description": "External species-relevant JASPAR or MEME path, no assumed destination; optional for signals provenance and required for differential unless recorded in Phase 2"
     },
     "footprint_motifs": {
-      "type": ["string", "null"],
-      "description": "Species-relevant JASPAR or MEME motif file; required for Phase 2 TOBIAS footprinting"
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Legacy alias for motif_database; used only when motif_database is unset"
     },
     "species_name": {
       "type": "string",
@@ -48,7 +70,10 @@
       "description": "Mitochondrial contig name in the selected reference"
     },
     "macs_genome_size": {
-      "type": ["string", "number"],
+      "type": [
+        "string",
+        "number"
+      ],
       "description": "Effective genome size passed to MACS3"
     },
     "outdir": {
@@ -115,13 +140,21 @@
     },
     "peak_mode": {
       "type": "string",
-      "enum": ["narrow", "broad", "both"],
+      "enum": [
+        "narrow",
+        "broad",
+        "both"
+      ],
       "default": "narrow",
       "description": "MACS3 peak morphology to call"
     },
     "peak_strength": {
       "type": "string",
-      "enum": ["weak", "strong", "both"],
+      "enum": [
+        "weak",
+        "strong",
+        "both"
+      ],
       "default": "both",
       "description": "Peak significance level to publish; narrow levels use joint p/q filtering of one shared weak-q candidate set"
     },
@@ -136,7 +169,7 @@
       "type": "number",
       "exclusiveMinimum": 0,
       "exclusiveMaximum": 1,
-      "default": 0.00001,
+      "default": 1e-05,
       "description": "Strong p-value cutoff; joint p/q filter for narrow peaks, internal strong cutoff for broad p calls"
     },
     "peak_q_weak": {
@@ -178,22 +211,140 @@
       "description": "Positive odd moving-average width for the displayed TSS curves only; scores use unsmoothed counts"
     },
     "slurm_partition": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Optional VSC Slurm partition"
     },
     "slurm_account": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Optional VSC Slurm account/project allocation"
+    },
+    "phase1_manifest": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "description": "Phase 1 artifact manifest; defaults to outdir/pipeline_info/phase1_manifest.json"
+    },
+    "phase2_manifest": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "description": "Validated Phase 2 manifest; defaults to outdir/phase2/phase2_manifest.json"
+    },
+    "minimum_replicate_support": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 2,
+      "description": "Distinct biological replicates supporting each retained base within a treatment"
+    },
+    "consensus_peak_set": {
+      "type": "string",
+      "enum": [
+        "strong",
+        "weak"
+      ],
+      "default": "strong",
+      "description": "Approved narrowPeak strength selected from the Phase 1 inventory"
+    },
+    "motif_species": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "description": "Motif provenance species label; defaults to the Phase 1 species"
+    },
+    "motif_database_version": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "description": "Motif release/version if known; otherwise remains null"
+    },
+    "differential_design": {
+      "type": "string",
+      "default": "treatment",
+      "description": "DESeq2 additive design, without tilde: treatment, clone + treatment, batch + treatment, or clone + batch + treatment. Must be full rank with residual degrees of freedom."
+    },
+    "differential_control": {
+      "type": "string",
+      "default": "Control"
+    },
+    "differential_treated": {
+      "type": "string",
+      "default": "Treated"
+    },
+    "differential_fdr": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "exclusiveMaximum": 1,
+      "default": 0.05
+    },
+    "differential_minimum_count": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 10,
+      "description": "Minimum total fragment count across all samples to model a peak"
     }
   },
   "required": [
-    "samplesheet",
-    "reference_fasta",
-    "bwa_index_dir",
-    "gene_annotation",
-    "mitochondrial_contig",
-    "macs_genome_size",
     "container"
   ],
-  "additionalProperties": true
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "phase": {
+            "enum": [
+              "qc",
+              "phase1"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "samplesheet",
+          "reference_fasta",
+          "bwa_index_dir",
+          "gene_annotation",
+          "mitochondrial_contig",
+          "macs_genome_size"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "phase"
+        ],
+        "properties": {
+          "phase": {
+            "enum": [
+              "signals",
+              "phase2",
+              "analysis"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reference_fasta",
+          "qc_approval"
+        ]
+      }
+    }
+  ]
 }

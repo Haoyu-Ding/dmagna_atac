@@ -113,11 +113,11 @@ export APPTAINER_TMPDIR="/tmp/$USER/apptainer_tmpdir"
 mkdir -p "$APPTAINER_CACHEDIR" "$APPTAINER_TMPDIR"
 
 apptainer build --fakeroot \
-  "$VSC_DATA/dmagna_atac/containers/dmagna-atac-0.5.0.sif" \
+  "$VSC_DATA/dmagna_atac/containers/dmagna-atac-0.6.0.sif" \
   "$HOME/dmagna_atac/containers/dmagna-atac.def"
 ```
 
-The `%test` section of the definition checks Python, FastQC, Cutadapt, BWA-MEM2, Samtools, MACS3, deepTools, MultiQC, TOBIAS, and the workflow helper scripts during the build. This version adds a separately pinned TOBIAS environment; the previous `0.4.0` SIF does not contain the Phase 2 tools. If the cluster does not allow `--fakeroot`, use the VSC-supported Apptainer build method for your account or contact VSC support; do not replace the definition with a separate unrecorded software installation.
+The `%test` section of the definition checks Python, FastQC, Cutadapt, BWA-MEM2, Samtools, MACS3, deepTools, MultiQC, TOBIAS, and the workflow helper scripts during the build. This version includes pinned TOBIAS and DESeq2 environments; older SIF images do not contain the complete three-phase tool set. If the cluster does not allow `--fakeroot`, use the VSC-supported Apptainer build method for your account or contact VSC support; do not replace the definition with a separate unrecorded software installation.
 
 ## 5. Transfer FASTQ files with Globus
 
@@ -143,7 +143,7 @@ control_r4,/scratch/.../GC187803_GTGCCATA-TATGGCAC_S20_L001_R1_001.fastq.gz,/scr
 control_r1,/scratch/.../GC187803_GGCGTTAT-ATAACGCC_S19_L001_R1_001.fastq.gz,/scratch/.../GC187803_GGCGTTAT-ATAACGCC_S19_L001_R2_001.fastq.gz,,,,
 ```
 
-Fill `clone`, `treatment`, `replicate`, and `batch` from the experimental record. The columns are required; blank cells are accepted with a validation warning while values are being confirmed. These fields are recorded as metadata and do not currently enable group-level statistical analysis.
+Fill `clone`, `treatment`, `replicate`, and `batch` from the experimental record. The columns are required; blank cells are accepted with a validation warning while values are being confirmed. Later phases require treatment and replicate values: treatment groups define reproducible peaks and pooled TOBIAS signals, while original biological replicates supply DESeq2 counts. Clone and batch may be included as explicitly configured covariates.
 
 ## 7. Prepare the reference
 
@@ -185,21 +185,27 @@ module spider Apptainer
 export NEXTFLOW_MODULE='Nextflow/<available-version>'
 export APPTAINER_MODULE='Apptainer/<available-version>'
 
-# Edit the account line locally before submitting. Use the value returned by
-# sam-balance, and do not commit your real account to the public repository.
-${EDITOR:-vi} "$HOME/dmagna_atac/slurm/run-dmagna-atac.slurm"
+ACCOUNT='YOUR_ACCOUNT'
+
+export PHASE=qc
+export SIF="$VSC_DATA/dmagna_atac/containers/dmagna-atac-0.6.0.sif"
+export OUTDIR="$VSC_DATA/dmagna_atac/results/run-three-phase-qc"
+export WORK_DIR="$VSC_SCRATCH/dmagna_atac/work-three-phase-qc"
 
 mkdir -p "$VSC_DATA/dmagna_atac/logs"
 
 sbatch \
   --clusters=wice \
+  --account="$ACCOUNT" \
   --output="$VSC_DATA/dmagna_atac/logs/dmagna-atac-%j.out" \
   --error="$VSC_DATA/dmagna_atac/logs/dmagna-atac-%j.err" \
   --export=ALL,NEXTFLOW_MODULE,APPTAINER_MODULE \
   "$HOME/dmagna_atac/slurm/run-dmagna-atac.slurm"
 ```
 
-Replace both module placeholders with names shown by `module spider`. In the Slurm file, replace `#SBATCH --account=YOUR_ACCOUNT` with a valid account from `sam-balance`. The Slurm file supplies the reference, samplesheet, SIF, work, and output paths defined for this project. Select peak morphology with `PEAK_MODE=narrow`, `PEAK_MODE=broad`, or `PEAK_MODE=both`, and select significance levels with `PEAK_STRENGTH=weak`, `PEAK_STRENGTH=strong`, or `PEAK_STRENGTH=both`. Defaults are `narrow` and `both`, respectively. p/q cutoffs default to the values documented in the README and can be overridden with `PEAK_P_WEAK`, `PEAK_P_STRONG`, `PEAK_Q_WEAK`, and `PEAK_Q_STRONG`. To run a new analysis, override `OUTDIR` and, when appropriate, `WORK_DIR` in the submission environment.
+Replace both module placeholders with names shown by `module spider` and `YOUR_ACCOUNT` with a valid account from `sam-balance`. The launcher honors `NEXTFLOW_MODULE` and `APPTAINER_MODULE`; its defaults retain the previously used cluster modules. Passing `--account` to `sbatch` overrides the script's default account. The Phase 1 example uses separate output and work directories for the three-phase trial. Reusing these paths resumes that trial; choose different paths for another independent run. Build the 0.6.0 SIF using section 4 before submitting. Phase 1 does not require a motif database.
+
+The Slurm file supplies the reference and samplesheet paths defined for this project. Select peak morphology with `PEAK_MODE=narrow`, `PEAK_MODE=broad`, or `PEAK_MODE=both`, and select significance levels with `PEAK_STRENGTH=weak`, `PEAK_STRENGTH=strong`, or `PEAK_STRENGTH=both`. Defaults are `narrow` and `both`, respectively. p/q cutoffs default to the values documented in the README and can be overridden with `PEAK_P_WEAK`, `PEAK_P_STRONG`, `PEAK_Q_WEAK`, and `PEAK_Q_STRONG`. To run a new analysis, override `OUTDIR` and, when appropriate, `WORK_DIR` in the submission environment.
 
 For example, to request both morphologies and both significance levels, export the settings before submitting:
 
@@ -209,25 +215,30 @@ export PEAK_STRENGTH=both
 sbatch "$HOME/dmagna_atac/slurm/run-dmagna-atac.slurm"
 ```
 
-The default `PHASE=qc` runs Phase 1 and writes the QC reports, `pipeline_info/phase1_manifest.json`, and an approval template. Review MultiQC and the library-QC overview, then copy `phase1_approval.template.json` to a separate JSON file and fill in `approved`, `reviewer`, and `approved_on`. Submit Phase 2 with the same sample sheet, reference, settings, output directory, and work directory:
+The default `PHASE=qc` runs Phase 1 and writes QC reports, the artifact manifest and an approval template. Review the reports, copy the template to a separate JSON file and fill in `approved`, `reviewer` and `approved_on`, retaining its run ID and manifest checksum. Then submit:
 
 ```bash
-export PHASE=analysis
-export QC_APPROVAL="$VSC_DATA/dmagna_atac/results/run-002-nextera/pipeline_info/phase1_approval.json"
-export FOOTPRINT_MOTIFS="$VSC_DATA/dmagna_atac/reference/motifs/species_motifs.jaspar"
+export PHASE=signals
+export QC_APPROVAL="$OUTDIR/pipeline_info/phase1_approval.json"
 sbatch "$HOME/dmagna_atac/slurm/run-dmagna-atac.slurm"
 ```
 
-The launcher uses `-resume`; keep the Phase 1 work directory and parameters so the approval run ID matches. Phase 2 requires strong narrow peaks and a species-relevant motif file. The implemented Phase 2 runs TOBIAS; replicate-aware consensus peaks and treatment-level modeling remain deferred until the experimental values and statistical design are confirmed.
+`PHASE1_MANIFEST` defaults to `$OUTDIR/pipeline_info/phase1_manifest.json`. Phase 2 reads approved published artifacts, groups only by treatment, retains regions supported by at least `MINIMUM_REPLICATE_SUPPORT=2` distinct biological replicates, and produces the consensus, treatment BAMs and TOBIAS signals. `CONSENSUS_PEAK_SET` selects `strong` or `weak` narrow peaks. It does not require a motif database or rerun FASTQ processing.
 
-For another organism, prepare a config from `conf/species/template.config` and set `SPECIES_CONFIG`, `REFERENCE_FASTA`, `BWA_INDEX_DIR`, `GENE_ANNOTATION`, `SAMPLESHEET`, `READS_ROOT`, and `SIF` before submitting. The launcher's default paths target the current *D. magna* run.
-
-Monitor the launcher and its child tasks with:
+After Phase 2 completes and the motif file has been transferred:
 
 ```bash
-squeue --clusters=wice --user "$USER"
-tail -f "$VSC_DATA/dmagna_atac/logs/dmagna-atac-<JOBID>.out"
+export PHASE=differential
+export MOTIF_DATABASE="${TRANSFERRED_MOTIF_PATH:?Set TRANSFERRED_MOTIF_PATH to the actual transferred motif file}"
+export DIFFERENTIAL_CONTROL=Control
+export DIFFERENTIAL_TREATED=Treated
+export DIFFERENTIAL_DESIGN=treatment
+sbatch "$HOME/dmagna_atac/slurm/run-dmagna-atac.slurm"
 ```
+
+`PHASE2_MANIFEST` defaults to `$OUTDIR/phase2/phase2_manifest.json`. The launcher passes the real motif path as `--motif_database`, with `FOOTPRINT_MOTIFS` retained as a fallback. No destination path is assumed. Phase 3 verifies Phase 2 checksums, runs DESeq2 on original replicate counts and runs BINDetect on matching treatment signals. Choose clone/batch covariates from the experimental design; confounded or saturated models fail explicitly. See [three-phase.md](three-phase.md) for all options, outputs, absolute-path requirements and migration from older manifests.
+
+The launcher uses `-resume`, caching each completed phase. Keep published input files at the paths in their manifests. The 0.6.0 container adds DESeq2 and is required for the new analysis code. Phase 2 and Phase 3 execute as separate Nextflow tasks with configurable resources.
 
 ### Recover from alignment memory failures
 
@@ -249,7 +260,7 @@ directory with the same settings and work directory. It already uses `-resume`.
 Keep the launch directory's `.nextflow/` cache and the work directory. Successful
 tasks with unchanged inputs and commands can be reused; changing the alignment
 command reruns alignment tasks and may rerun their downstream tasks. Use the
-version `0.5.0` SIF built from the updated definition for this release; it adds
+version `0.6.0` SIF built from the updated definition for this release; it adds
 TOBIAS in an isolated environment for Phase 2.
 
 ## 9. Verify a completed run

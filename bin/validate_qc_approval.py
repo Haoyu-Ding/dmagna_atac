@@ -2,6 +2,7 @@
 """Require an explicit approval for the exact Phase 1 input set."""
 
 import argparse
+import hashlib
 from datetime import date
 import json
 from pathlib import Path
@@ -10,8 +11,12 @@ from pathlib import Path
 def validate_approval(approval_path, manifest_path):
     approval = json.loads(Path(approval_path).read_text())
     manifest = json.loads(Path(manifest_path).read_text())
-    if approval.get("phase1_run_id") != manifest.get("phase1_run_id"):
+    if not manifest.get("phase1_run_id") or approval.get("phase1_run_id") != manifest.get("phase1_run_id"):
         raise ValueError("Approval does not match this Phase 1 run; use its approval template")
+    if manifest.get("artifacts") is not None:
+        checksum = hashlib.sha256(Path(manifest_path).read_bytes()).hexdigest()
+        if approval.get("phase1_manifest_sha256") != checksum:
+            raise ValueError("Approval manifest checksum does not match this Phase 1 manifest")
     if approval.get("approved") is not True:
         raise ValueError("Phase 1 is not approved; set approved to true after reviewing the QC report")
     if not str(approval.get("reviewer", "")).strip():
