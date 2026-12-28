@@ -240,6 +240,17 @@ sbatch "$HOME/dmagna_atac/slurm/run-dmagna-atac.slurm"
 
 The launcher uses `-resume`, caching each completed phase. Keep published input files at the paths in their manifests. The 0.6.0 container adds DESeq2 and is required for the new analysis code. Phase 2 and Phase 3 execute as separate Nextflow tasks with configurable resources.
 
+### Recover from a missing `.sa` validation error
+
+If `VALIDATE_REFERENCE` reports a missing `<reference>.sa`, update the repository
+with `git pull --ff-only`. The validator requires the BWA-MEM2 2.2.1 components
+`.0123`, `.amb`, `.ann`, `.bwt.2bit.64`, and `.pac`, all using the FASTA filename
+as prefix. A separate `.sa` is not required; do not create an empty file to pass
+validation. The validator runs from the repository, so this correction does not
+require rebuilding the container or the index. Resubmit from the same launch
+directory with the same `PHASE=qc`, output directory and work directory. The
+launcher already uses `-resume`; keep `.nextflow/` and the work directory.
+
 ### Recover from alignment memory failures
 
 If `ALIGN_READS` fails with `samtools sort: truncated file`, inspect the failed

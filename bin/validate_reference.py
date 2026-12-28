@@ -77,7 +77,7 @@ def validate_reference(reference, annotation, index_files, mitochondrial_contig)
     if invalid_coordinates:
         raise ValueError("Annotation coordinates exceed or fall outside reference bounds at line(s): " +
                          ", ".join(map(str, invalid_coordinates)))
-    required_suffixes = (".0123", ".amb", ".ann", ".bwt.2bit.64", ".pac", ".sa")
+    required_suffixes = (".0123", ".amb", ".ann", ".bwt.2bit.64", ".pac")
     index_names = {Path(item).name for item in index_files}
     missing_index = [f"{Path(reference).name}{suffix}" for suffix in required_suffixes
                      if f"{Path(reference).name}{suffix}" not in index_names]
